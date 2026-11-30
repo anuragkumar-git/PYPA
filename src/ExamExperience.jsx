@@ -1902,9 +1902,6 @@ export default function ExamExperience({
               <button className="button outline" onClick={closeAndClear}>
                 Close result
               </button>
-              <button className="button primary" onClick={closeAndClear}>
-                Done
-              </button>
             </div>
           </div>
         )}
