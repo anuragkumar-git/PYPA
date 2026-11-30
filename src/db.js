@@ -218,7 +218,7 @@ export async function saveQuestionWithImages(question, imageEntries = []) {
       const referenced = new Set();
       for (const item of paperQuestions) {
         if (item.questionImage) referenced.add(normalizeImagePath(item.questionImage));
-        for (const imagePath of item.questionImages || []) {
+        for (const imagePath of [...(item.questionImages || []), ...(item.comprehensionImages || [])]) {
           if (imagePath) {
             referenced.add(normalizeImagePath(imagePath));
           }
@@ -255,7 +255,7 @@ function normalizeImagePath(path) {
   return String(path || "").replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
 }
 
-export async function importQuestionBank(questions, imageEntries = []) {
+export async function importQuestionBank(questions, imageEntries = [], paperMetadata = null) {
   if (!Array.isArray(questions) || questions.length === 0) {
     throw new Error("The upload contains no questions.");
   }
@@ -312,11 +312,13 @@ export async function importQuestionBank(questions, imageEntries = []) {
       const papers = incomingPapers.map(id => {
         const qs = questions.filter(q => q.paperId === id);
         const first = qs[0];
+        const suppliedMetadata = paperMetadata?.id === id ? paperMetadata : {};
         return {
+          ...suppliedMetadata,
           id,
-          date: first.date || "",
-          shift: first.shift || "",
-          paperFile: first.paperFile || "",
+          date: suppliedMetadata.date || first.date || "",
+          shift: suppliedMetadata.shift || first.shift || "",
+          paperFile: suppliedMetadata.paperFile || first.paperFile || "",
           questionCount: qs.length,
         };
       });
@@ -333,7 +335,7 @@ export async function importQuestionBank(questions, imageEntries = []) {
             (
               normalizeImagePath(q.questionImage) === path ||
 
-              (q.questionImages || []).some(
+              [...(q.questionImages || []), ...(q.comprehensionImages || [])].some(
                 (imagePath) => normalizeImagePath(imagePath) === path
               ) ||
 

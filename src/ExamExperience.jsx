@@ -141,15 +141,15 @@ function renderQuestionHtmlWithImages(html, question, imageUrls) {
       ? imagePath
       : imageUrls[imageKey] || null;
 
-    console.log("Image resolution:", {
-      imageIndex,
-      imagePath,
-      imageKey,
-      imageSrc,
-      availableKeys: Object.keys(imageUrls).filter((key) =>
-        key.includes(imagePath),
-      ),
-    });
+    // console.log("Image resolution:", {
+    //   imageIndex,
+    //   imagePath,
+    //   imageKey,
+    //   imageSrc,
+    //   availableKeys: Object.keys(imageUrls).filter((key) =>
+    //     key.includes(imagePath),
+    //   ),
+    // });
 
     return imageSrc;
   }
@@ -1604,16 +1604,22 @@ export default function ExamExperience({
                         ) : (
                           option
                         )}
-                        {currentQuestion.optionImageSources?.[index] && (
-                          <img
-                            src={
-                              imageUrls[
-                                `${currentQuestion.paperId}::${currentQuestion.optionImageSources[index]}`
-                              ] || currentQuestion.optionImageSources[index]
-                            }
-                            alt="Option illustration"
-                          />
-                        )}
+                        {currentQuestion.optionImageSources?.[index] &&
+                          currentQuestion.optionImageSources[index] !==
+                            option &&
+                          !(
+                            currentQuestion.optionHtml?.[index] &&
+                            /<img\b/i.test(currentQuestion.optionHtml[index])
+                          ) && (
+                            <img
+                              src={
+                                imageUrls[
+                                  `${currentQuestion.paperId}::${currentQuestion.optionImageSources[index]}`
+                                ] || currentQuestion.optionImageSources[index]
+                              }
+                              alt="Option illustration"
+                            />
+                          )}
                       </div>
                     </button>
                   ))}

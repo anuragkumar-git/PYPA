@@ -38,6 +38,7 @@ import {
   BarChart3,
 } from "lucide-react";
 import PaperImport from "./pdfImport/PaperImport.jsx";
+import { toPypaQuestionBank } from "./pdfImport/toPypa.js";
 
 const PROGRESS_KEY = "rrb-je-pyq-progress-v1";
 const LABELS = ["A", "B", "C", "D"];
@@ -92,6 +93,12 @@ function makeManualQuestionId(paperId, questionNumber) {
   return `${paperId}-Q${String(questionNumber).padStart(3, "0")}`;
 }
 
+function getDisplayQuestionNumber(question) {
+  return Number.isInteger(question?.sourceQuestionNumber)
+    ? question.sourceQuestionNumber
+    : question?.questionNumber;
+}
+
 // Find the next unused question number in a paper.
 function getNextManualQuestionNumber(bank, paperId) {
   const paperQuestions = bank.filter((q) => q.paperId === paperId);
@@ -143,7 +150,8 @@ function isPracticeReady(q) {
     (Array.isArray(q.questionImages) &&
       q.questionImages.some(
         (image) => typeof image === "string" && image.trim().length > 0,
-      ));
+      )) ||
+    (Array.isArray(q.comprehensionImages) && q.comprehensionImages.length > 0);
 
   return (
     q.practiceReady === true &&
@@ -259,9 +267,22 @@ function normalizeQuestion(raw, index, archivePaths = null) {
       }
     });
   }
+  if (Array.isArray(q.comprehensionImages)) {
+    q.comprehensionImages.forEach((path) => {
+      if (typeof path === "string" && path.trim()) {
+        referencedPaths.push(normalizePath(path));
+      }
+    });
+  }
   options.forEach((o) => {
     if (isImagePath(o)) referencedPaths.push(normalizePath(o));
   });
+  if (Array.isArray(q.optionImageSources)) {
+    q.optionImageSources.forEach((path) => {
+      if (typeof path === "string" && path.trim())
+        referencedPaths.push(normalizePath(path));
+    });
+  }
 
   // CHANGED: ZIP paths are checked against extracted archive entries before import.
   // A standalone JSON cannot carry image bytes. Under the agreed workflow, image-bearing
@@ -279,7 +300,8 @@ function normalizeQuestion(raw, index, archivePaths = null) {
   const hasQuestionImage =
     (typeof q.questionImage === "string" &&
       q.questionImage.trim().length > 0) ||
-    (Array.isArray(q.questionImages) && q.questionImages.length > 0);
+    (Array.isArray(q.questionImages) && q.questionImages.length > 0) ||
+    (Array.isArray(q.comprehensionImages) && q.comprehensionImages.length > 0);
 
   const questionMissing = !hasQuestionText && !hasQuestionImage;
   const optionMissing = options.some((o) => !o.trim());
@@ -489,16 +511,18 @@ function App() {
           path: normalizePath(q.questionImage),
           paperId: q.paperId,
         });
-      (q.questionImages || []).forEach((path) => {
-        if (path && !/^https?:\/\//i.test(path)) {
-          const normalized = normalizePath(path);
+      [...(q.questionImages || []), ...(q.comprehensionImages || [])].forEach(
+        (path) => {
+          if (path && !/^https?:\/\//i.test(path)) {
+            const normalized = normalizePath(path);
 
-          refs.set(`${q.paperId}::${normalized}`, {
-            path: normalized,
-            paperId: q.paperId,
-          });
-        }
-      });
+            refs.set(`${q.paperId}::${normalized}`, {
+              path: normalized,
+              paperId: q.paperId,
+            });
+          }
+        },
+      );
       (q.options || []).forEach((option) => {
         if (isImagePath(option) && !/^https?:\/\//i.test(option))
           refs.set(`${q.paperId}::${normalizePath(option)}`, {
@@ -896,14 +920,26 @@ function App() {
         const paperFolder = safeFolderName(question.paperId);
 
         const imageFields = [
-          {
-            field: "questionImage",
-            value: question.questionImage,
-          },
+          { field: "questionImage", value: question.questionImage },
+          ...(question.questionImages || []).map((value, index) => ({
+            field: "questionImages",
+            index,
+            value,
+          })),
+          ...(question.comprehensionImages || []).map((value, index) => ({
+            field: "comprehensionImages",
+            index,
+            value,
+          })),
           ...(question.options || []).map((value, index) => ({
             field: "options",
             index,
             value: isImagePath(value) ? value : null,
+          })),
+          ...(question.optionImageSources || []).map((value, index) => ({
+            field: "optionImageSources",
+            index,
+            value,
           })),
         ];
 
@@ -950,8 +986,12 @@ function App() {
 
           if (imageRef.field === "questionImage") {
             exportedQuestion.questionImage = exportedPath;
-          } else {
+          } else if (imageRef.field === "options") {
             exportedQuestion.options[imageRef.index] = exportedPath;
+          } else {
+            exportedQuestion[imageRef.field] =
+              exportedQuestion[imageRef.field] || [];
+            exportedQuestion[imageRef.field][imageRef.index] = exportedPath;
           }
 
           // If the correct option is image-valued, keep correctAnswer aligned.
@@ -1045,6 +1085,72 @@ function App() {
       );
     } finally {
       event.target.value = "";
+    }
+  }
+
+  async function savePaperToIndexedDB(extractedPaper) {
+    setDbBusy(true);
+    setDbMessage("");
+    try {
+      const randomId =
+        globalThis.crypto?.randomUUID?.() ||
+        `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const paperId = `pdf-${randomId}`;
+      const converted = toPypaQuestionBank(extractedPaper, paperId);
+      const existing = await db.questions.toArray();
+      const archivePaths = new Set(
+        converted.imageEntries.map((item) => normalizePath(item.path)),
+      );
+      const normalized = validateAndNormalizeBank(
+        converted.questions,
+        existing,
+        archivePaths,
+      ).map((question) => {
+        const flags = question.source?.importFlags || [];
+        const flagReasons = flags.map((flag) => `PDF importer: ${flag}`);
+        return {
+          ...question,
+          visualReviewNeeded: Boolean(
+            question.visualReviewNeeded || flags.length,
+          ),
+          practiceReady: Boolean(question.practiceReady && flags.length === 0),
+          reviewReasons: [
+            ...new Set([...(question.reviewReasons || []), ...flagReasons]),
+          ],
+        };
+      });
+
+      await importQuestionBank(
+        normalized,
+        converted.imageEntries,
+        converted.paperRecord,
+      );
+      const [updatedQuestions, updatedPapers, updatedCategories] =
+        await Promise.all([
+          db.questions.orderBy("paperId").toArray(),
+          db.papers.toArray(),
+          db.categories.toArray(),
+        ]);
+      setBank(updatedQuestions);
+      setPaperRecords(updatedPapers);
+      setCategoryRecords(updatedCategories);
+      setCoveragePaper(paperId);
+      setCoverageStatus("All");
+      setCoverageSearch("");
+      setCoverageOpen(true);
+      const reviewCount = normalized.filter(
+        (question) => !isPracticeReady(question),
+      ).length;
+      setDbMessage(
+        `Imported ${normalized.length} PDF question(s). ${reviewCount ? `${reviewCount} need review.` : "All imported questions are practice-ready."}`,
+      );
+    } catch (error) {
+      setDbMessage(
+        `PDF import failed: ${error.message || "Unable to import this paper."}`,
+      );
+      throw error;
+    } finally {
+      setDbBusy(false);
     }
   }
 
@@ -2699,7 +2805,7 @@ function App() {
                       {idx + 1} / {session.length} · {current.id}
                     </span>
                     <span>
-                      {current.paperId} · Q{current.questionNumber}
+                      {current.paperId} · Q{getDisplayQuestionNumber(current)}
                     </span>
                   </div>
                   <div className="overall-progress">
@@ -2727,20 +2833,59 @@ function App() {
                       <span className="tag-warning">Key unverified</span>
                     )}
                   </div>
-                  <div className="question-text">
-                    {current.question ||
-                      "Question text missing — review the source."}
-                  </div>
+                  {current.comprehension && (
+                    <div className="question-passage">
+                      <strong>Passage</strong>
+                      <div>{current.comprehension}</div>
+                      {(current.comprehensionImages || []).map(
+                        (path, imageIndex) =>
+                          renderImage(
+                            path,
+                            `Passage figure ${imageIndex + 1}`,
+                            "question-image",
+                            current.paperId,
+                          ),
+                      )}
+                    </div>
+                  )}
+                  {current.question && (
+                    <div className="question-text">{current.question}</div>
+                  )}
+                  {!current.question &&
+                    !current.questionImage &&
+                    !(current.comprehensionImages || []).length && (
+                      <div className="question-text">
+                        Question text missing — review the source.
+                      </div>
+                    )}
                   {current.questionImage && (
                     <div className="source-image-wrap">
                       {renderImage(
                         current.questionImage,
-                        `Question ${current.questionNumber}`,
+                        `Question ${getDisplayQuestionNumber(current)}`,
                         "question-image",
                         current.paperId,
                       )}
                     </div>
                   )}
+                  {(!current.source?.hasQuestionSnapshot
+                    ? (current.questionImages || []).filter(
+                        (path) => path !== current.questionImage,
+                      )
+                    : []
+                  ).map((path, imageIndex) => (
+                    <div
+                      className="source-image-wrap"
+                      key={`${current.id}-figure-${imageIndex}`}
+                    >
+                      {renderImage(
+                        path,
+                        `Question ${getDisplayQuestionNumber(current)} figure ${imageIndex + 1}`,
+                        "question-image",
+                        current.paperId,
+                      )}
+                    </div>
+                  ))}
                   {current.reviewReasons?.length > 0 && (
                     <div className="alert">
                       <AlertTriangle size={16} />
@@ -3686,7 +3831,7 @@ function App() {
                   {paperStats.map((p) => (
                     <div
                       key={p.id}
-                      className={`paper-card ${coveragePaper === p.id ? "active" : ""}`}
+                      className={`paper-card  ${coveragePaper === p.id ? "active" : ""}`}
                     >
                       <button
                         className="paper-card-select"
@@ -3697,7 +3842,9 @@ function App() {
                           setCoverageOpen(true);
                         }}
                       >
-                        <span className="paper-card-title">{p.id}</span>
+                        <span className="paper-card-title">
+                          {p.paperFile || p.id}
+                        </span>
                         <strong>
                           {p.total ? `${p.covered}/${p.total}` : "0"}
                         </strong>
@@ -3759,21 +3906,58 @@ function App() {
                         <div className="paper-marks-panel">
                           <strong>Original response-sheet result</strong>
                           {p.responseAnalytics.scoreAvailable ? (
-                            <p className="paper-marks-score">
-                              <b>
-                                {p.responseAnalytics.scoreComplete
-                                  ? "Calculated marks"
-                                  : "Partial calculated marks"}
-                                :
-                              </b>{" "}
-                              {Number(p.responseAnalytics.marksAwarded).toFixed(
-                                2,
-                              )}
-                              {Number.isFinite(
-                                p.responseAnalytics.maximumMarks,
-                              ) &&
-                                ` / ${Number(p.responseAnalytics.maximumMarks).toFixed(2)}`}
-                            </p>
+                            <>
+                              <p className="paper-marks-score">
+                                <b>
+                                  {p.responseAnalytics.scoreComplete
+                                    ? "Calculated marks"
+                                    : "Partial calculated marks"}
+                                  :
+                                </b>{" "}
+                                {Number(
+                                  p.responseAnalytics.marksAwarded,
+                                ).toFixed(2)}
+                                {Number.isFinite(
+                                  p.responseAnalytics.maximumMarks,
+                                ) &&
+                                  ` / ${Number(p.responseAnalytics.maximumMarks).toFixed(2)}`}
+                              </p>
+                              <div className="paper-marks-grid">
+                                <span>
+                                  <b>Attempted</b>
+                                  {p.responseAnalytics.attempted}
+                                </span>
+                                <span>
+                                  <b>Correct</b>
+                                  {p.responseAnalytics.correct}
+                                </span>
+                                <span>
+                                  <b>Wrong</b>
+                                  {p.responseAnalytics.wrong}
+                                </span>
+                                <span>
+                                  <b>Unattempted</b>
+                                  {p.responseAnalytics.unattempted}
+                                </span>
+                                {p.responseAnalytics.notEvaluable > 0 && (
+                                  <span>
+                                    <b>Not evaluable</b>
+                                    {p.responseAnalytics.notEvaluable}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="paper-marks-scheme">
+                                <span>
+                                  Correct: +{p.positiveMarks ?? "N/A"}
+                                </span>
+                                <span>
+                                  Incorrect:{" "}
+                                  {p.negativeMarks === null
+                                    ? "N/A"
+                                    : `-${p.negativeMarks}`}
+                                </span>
+                              </div>
+                            </>
                           ) : (
                             <p className="paper-marks-warning">
                               Marking scheme was not detected. Correct/wrong
@@ -3781,39 +3965,6 @@ function App() {
                               calculated reliably.
                             </p>
                           )}
-                          <div className="paper-marks-grid">
-                            <span>
-                              <b>Attempted</b>
-                              {p.responseAnalytics.attempted}
-                            </span>
-                            <span>
-                              <b>Correct</b>
-                              {p.responseAnalytics.correct}
-                            </span>
-                            <span>
-                              <b>Wrong</b>
-                              {p.responseAnalytics.wrong}
-                            </span>
-                            <span>
-                              <b>Unattempted</b>
-                              {p.responseAnalytics.unattempted}
-                            </span>
-                            {p.responseAnalytics.notEvaluable > 0 && (
-                              <span>
-                                <b>Not evaluable</b>
-                                {p.responseAnalytics.notEvaluable}
-                              </span>
-                            )}
-                          </div>
-                          <div className="paper-marks-scheme">
-                            <span>Correct: +{p.positiveMarks ?? "N/A"}</span>
-                            <span>
-                              Incorrect:{" "}
-                              {p.negativeMarks === null
-                                ? "N/A"
-                                : `-${p.negativeMarks}`}
-                            </span>
-                          </div>
 
                           {p.responseAnalytics.notEvaluable > 0 && (
                             <p className="paper-marks-warning">
@@ -4431,7 +4582,8 @@ function App() {
                                 <div className="question-detail-panel">
                                   <div className="question-detail-heading">
                                     <strong>
-                                      Question {q.questionNumber} · Full details
+                                      Question {getDisplayQuestionNumber(q)} ·
+                                      Full details
                                     </strong>
                                     <button
                                       type="button"
@@ -4453,19 +4605,52 @@ function App() {
                                         ),
                                       }}
                                     />
-                                  ) : (
+                                  ) : q.question ? (
                                     <div className="question-detail-stem">
-                                      {q.question ||
-                                        "Question text is not available in the source."}
+                                      {q.question}
+                                    </div>
+                                  ) : !q.questionImage &&
+                                    !(q.comprehensionImages || []).length ? (
+                                    <div className="question-detail-stem">
+                                      Question text is not available in the
+                                      source.
+                                    </div>
+                                  ) : null}
+                                  {q.comprehension && (
+                                    <div className="question-passage">
+                                      <strong>Passage</strong>
+                                      <div>{q.comprehension}</div>
+                                      {(q.comprehensionImages || []).map(
+                                        (path, imageIndex) =>
+                                          renderImage(
+                                            path,
+                                            `Passage figure ${imageIndex + 1}`,
+                                            "question-image",
+                                            q.paperId,
+                                          ),
+                                      )}
                                     </div>
                                   )}
                                   {q.questionImage &&
                                     renderImage(
                                       q.questionImage,
-                                      `Question ${q.questionNumber}`,
+                                      `Question ${getDisplayQuestionNumber(q)}`,
                                       "question-image",
                                       q.paperId,
                                     )}
+                                  {(!q.source?.hasQuestionSnapshot
+                                    ? (q.questionImages || []).filter(
+                                        (path) => path !== q.questionImage,
+                                      )
+                                    : []
+                                  ).map((path, imageIndex) =>
+                                    renderImage(
+                                      path,
+                                      `Question ${getDisplayQuestionNumber(q)} figure ${imageIndex + 1}`,
+                                      "question-image",
+                                      q.paperId,
+                                    ),
+                                  )}
                                   <div className="question-detail-options">
                                     {(q.options || []).map(
                                       (option, optionIndex) => {
@@ -4573,7 +4758,9 @@ function App() {
                                           (image) =>
                                             typeof image === "string" &&
                                             image.trim().length > 0,
-                                        ));
+                                        )) ||
+                                      (Array.isArray(q.comprehensionImages) &&
+                                        q.comprehensionImages.length > 0);
 
                                     const checks = [
                                       {
@@ -4691,7 +4878,7 @@ function App() {
                                 <>
                                   <div className="coverage-question-main">
                                     <span className="coverage-q-number">
-                                      Q{q.questionNumber}
+                                      Q{getDisplayQuestionNumber(q)}
                                     </span>
                                     <div className="coverage-q-copy">
                                       <strong>
@@ -4699,7 +4886,11 @@ function App() {
                                           q.question ||
                                           (q.questionImage ||
                                           (Array.isArray(q.questionImages) &&
-                                            q.questionImages.length > 0)
+                                            q.questionImages.length > 0) ||
+                                          (Array.isArray(
+                                            q.comprehensionImages,
+                                          ) &&
+                                            q.comprehensionImages.length > 0)
                                             ? `Image-based question — ${q.id}`
                                             : `Question text missing — ${q.id}`)
                                         )
@@ -4711,7 +4902,7 @@ function App() {
                                         <div className="source-image-wrap">
                                           {renderImage(
                                             q.questionImage,
-                                            `Question ${q.questionNumber}`,
+                                            `Question ${getDisplayQuestionNumber(q)}`,
                                             "question-image",
                                             q.paperId,
                                           )}

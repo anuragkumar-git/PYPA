@@ -104,7 +104,10 @@ export default function PaperImport({ onImport, onCancel }) {
         total: paper.questions.length,
         answered: paper.questions.filter((q) => q.correct).length,
         withImages: paper.questions.filter(
-          (q) => q.images.length || q.options.some((o) => o.image),
+          (q) =>
+            q.snapshot ||
+            q.images.length ||
+            q.options.some((o) => o.image || o.snapshot),
         ).length,
         flagged: paper.questions.filter((q) => q.flags.length).length,
         attempted: paper.questions.filter((q) => q.candidateChoice).length,
@@ -180,7 +183,7 @@ export default function PaperImport({ onImport, onCancel }) {
     ? paper.questions.map((q, i) => [q, i]).filter(([q]) => q.flags.length)
     : paper.questions.map((q, i) => [q, i]);
   // const shown = showAll || onlyFlagged ? pool : pool.slice(0, 25);
-  const shown = showAll || onlyFlagged ? pool : pool
+  const shown = showAll || onlyFlagged ? pool : pool;
   const passageById = Object.fromEntries(
     (paper.passages ?? []).map((p) => [p.id, p]),
   );
@@ -261,7 +264,6 @@ export default function PaperImport({ onImport, onCancel }) {
       </div>
       <div className="pi-list">
         {shown.map(([q, qi], k) => {
-          console.log(q);
           const prev = k > 0 ? shown[k - 1][0] : null;
           const pas =
             q.passageId && q.passageId !== prev?.passageId
