@@ -45,7 +45,15 @@ export async function readTextRuns(page, lib) {
   let fill = [0, 0, 0];
   const stack = [];
   let tm = IDENT, tlm = IDENT;
-  let fontSize = 1, leading = 0, charSp = 0, wordSp = 0, hScale = 1;
+  let fontSize = 1, leading = 0, charSp = 0, wordSp = 0, hScale = 1, fontMat = 0.001;
+  // Glyph widths are expressed in glyph space; Type 3 fonts have their own (often 1/2048) font matrix.
+  const fontMatrixOf = (name) => {
+    try {
+      const f = page.commonObjs.has(name) ? page.commonObjs.get(name) : null;
+      const m = f?.fontMatrix?.[0];
+      return m && Number.isFinite(m) && m > 0 ? m : 0.001;
+    } catch { return 0.001; }
+  };
   const runs = [];
 
   const moveText = (tx, ty) => { tlm = mul([1, 0, 0, 1, tx, ty], tlm); tm = tlm; };
@@ -64,15 +72,19 @@ export async function readTextRuns(page, lib) {
         dx += move;
         continue;
       }
-      if (!g || g.width === undefined) continue;
-      let w = (g.width / 1000) * fontSize + charSp + (g.unicode === ' ' ? wordSp : 0);
+      if (!g || g.width === undefined) continue;   // (blank glyph slots)
+      let w = g.width * fontMat * fontSize + charSp + (g.unicode === ' ' ? wordSp : 0);
       w *= hScale;
-      push(g.unicode ?? '', w);
+      // an unmapped zero-width glyph is a combining mark (Indic reph); keep a marker so it can be put back in order
+      push(g.unicode === '\u0000' && !g.width ? '\u0001' : (g.unicode ?? ''), w);
       dx += w;
     }
     const end = mul(mul(mul([1, 0, 0, 1, dx, 0], tm), ctm), vp.transform);
+    // text drawn at an angle (diagonal watermarks such as the candidate id) is never content
+    const rotated = Math.abs(start[1]) > 0.05 * Math.abs(start[0] || 1e-9) || Math.abs(start[2]) > 0.05 * Math.abs(start[3] || 1e-9);
     runs.push({
       text: chars.join(''),
+      rotated,
       x: start[4], y: start[5], x2: end[4],
       fs: Math.abs(fontSize) * unit,
       color: fill.slice(),
@@ -84,13 +96,14 @@ export async function readTextRuns(page, lib) {
   for (let i = 0; i < fnArray.length; i++) {
     const a = argsArray[i];
     switch (fnArray[i]) {
-      case OPS.save: stack.push({ ctm, fill }); break;
-      case OPS.restore: if (stack.length) ({ ctm, fill } = stack.pop()); break;
+      // the graphics state includes the text state (font, size, spacing): q/Q must save and restore all of it
+      case OPS.save: stack.push({ ctm, fill, fontSize, fontMat, charSp, wordSp, hScale, leading }); break;
+      case OPS.restore: if (stack.length) ({ ctm, fill, fontSize, fontMat, charSp, wordSp, hScale, leading } = stack.pop()); break;
       case OPS.transform: ctm = mul(mat(a), ctm); break;
       case OPS.setFillRGBColor:
       case OPS.setFillGray: fill = parseColor(a); break;
       case OPS.beginText: tm = IDENT; tlm = IDENT; break;
-      case OPS.setFont: fontSize = a[1]; break;
+      case OPS.setFont: fontSize = a[1]; fontMat = fontMatrixOf(a[0]); break;
       case OPS.setCharSpacing: charSp = a[0]; break;
       case OPS.setWordSpacing: wordSp = a[0]; break;
       case OPS.setHScale: hScale = a[0] / 100; break;
@@ -107,5 +120,23 @@ export async function readTextRuns(page, lib) {
       default: break;
     }
   }
-  return runs.filter((r) => r.text.length);
+  return splitLabelRuns(runs.filter((r) => r.text.length));
+}
+
+/**
+ * Sometimes the "Q.10" label and the first words of the question are one single text run ("Q.10  A, B, C …").
+ * Cut such a run in two so the label can be found on its own.
+ */
+function splitLabelRuns(runs) {
+  const out = [];
+  for (const r of runs) {
+    const m = r.text.match(/^(Q\.?\s?\d+)(\s+)(\S[\s\S]*)$/i) || r.text.match(/^(Q\.\d+)()([^\d\s.][\s\S]*)$/i);
+    if (!m || r.chars.length !== r.text.length) { out.push(r); continue; }
+    const n1 = m[1].length, n2 = n1 + m[2].length;
+    const w1 = r.adv.slice(0, n1).reduce((a, b) => a + b, 0), w2 = r.adv.slice(0, n2).reduce((a, b) => a + b, 0);
+    const dir = r.x2 >= r.x ? 1 : -1;
+    out.push({ ...r, text: m[1], chars: r.chars.slice(0, n1), adv: r.adv.slice(0, n1), x2: r.x + dir * w1 });
+    out.push({ ...r, text: r.text.slice(n2), chars: r.chars.slice(n2), adv: r.adv.slice(n2), x: r.x + dir * w2 });
+  }
+  return out;
 }

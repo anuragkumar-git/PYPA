@@ -31,6 +31,7 @@ export default function PaperImport({ onImport, onCancel }) {
   const [error, setError] = useState("");
   const [over, setOver] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const [onlyFlagged, setOnlyFlagged] = useState(false);
   const abort = useRef(null);
   const input = useRef(null);
 
@@ -106,6 +107,7 @@ export default function PaperImport({ onImport, onCancel }) {
           (q) => q.images.length || q.options.some((o) => o.image),
         ).length,
         flagged: paper.questions.filter((q) => q.flags.length).length,
+        attempted: paper.questions.filter((q) => q.candidateChoice).length,
       },
     [paper],
   );
@@ -174,7 +176,14 @@ export default function PaperImport({ onImport, onCancel }) {
     );
   }
 
-  const shown = showAll ? paper.questions : paper.questions.slice(0, 25);
+  const pool = onlyFlagged
+    ? paper.questions.map((q, i) => [q, i]).filter(([q]) => q.flags.length)
+    : paper.questions.map((q, i) => [q, i]);
+  // const shown = showAll || onlyFlagged ? pool : pool.slice(0, 25);
+  const shown = showAll || onlyFlagged ? pool : pool
+  const passageById = Object.fromEntries(
+    (paper.passages ?? []).map((p) => [p.id, p]),
+  );
   return (
     <div className="pi">
       <input
@@ -191,9 +200,17 @@ export default function PaperImport({ onImport, onCancel }) {
           {stats.answered} answers found
         </span>
         <span className="pi-chip">{stats.withImages} with images</span>
-        {paper.sections.map((s) => (
-          <span key={s.name} className="pi-chip">
-            {s.name}: {s.questionCount}
+        {stats.attempted > 0 && (
+          <span className="pi-chip">
+            {stats.attempted} attempted on the sheet
+          </span>
+        )}
+        {(paper.passages?.length ?? 0) > 0 && (
+          <span className="pi-chip">{paper.passages.length} passages</span>
+        )}
+        {paper.sections.map((sec) => (
+          <span key={sec.name + sec.startQuestion} className="pi-chip">
+            {sec.name}: {sec.questionCount}
           </span>
         ))}
         {paper.meta.marking?.correct != null && (
@@ -231,26 +248,53 @@ export default function PaperImport({ onImport, onCancel }) {
         >
           Choose another PDF
         </button>
+        {stats.flagged > 0 && (
+          <label className="pi-chip">
+            <input
+              type="checkbox"
+              checked={onlyFlagged}
+              onChange={(e) => setOnlyFlagged(e.target.checked)}
+            />{" "}
+            only flagged
+          </label>
+        )}
       </div>
       <div className="pi-list">
-        {shown.map(
-          (q, qi) => (
-            console.log(q),
-            (
-              <div
-                key={q.id}
-                className={`pi-q${q.flags.length ? " flagged" : ""}`}
-              >
+        {shown.map(([q, qi], k) => {
+          console.log(q);
+          const prev = k > 0 ? shown[k - 1][0] : null;
+          const pas =
+            q.passageId && q.passageId !== prev?.passageId
+              ? passageById[q.passageId]
+              : null;
+          return (
+            <div key={q.id}>
+              {pas && (
+                <div className="pi-passage">
+                  <strong>Passage</strong>
+                  {pas.text && <p className="pi-text">{pas.text}</p>}
+                  {pas.images.map((im, i) => (
+                    <Pic key={i} img={im} alt="Passage figure" />
+                  ))}
+                </div>
+              )}
+              <div className={`pi-q${q.flags.length ? " flagged" : ""}`}>
                 <div className="pi-qh">
                   <strong>Q.{q.number}</strong>
                   {q.section && <span>{q.section}</span>}
+                  {q.candidateChoice && (
+                    <span title="Option the candidate selected on the sheet">
+                      · chosen {q.candidateChoice}
+                      {q.status ? ` (${q.status})` : ""}
+                    </span>
+                  )}
+                  {!q.candidateChoice && q.status && <span>· {q.status}</span>}
                 </div>
-                {q.passage && (
-                  <p className="pi-text">
-                    <em>{q.passage}</em>
-                  </p>
+                {q.snapshot ? (
+                  <Pic img={q.snapshot} alt={`Question ${q.number}`} />
+                ) : (
+                  q.text && <p className="pi-text">{q.text}</p>
                 )}
-                {q.text && <p className="pi-text">{q.text}</p>}
                 {q.images.map((im, i) => (
                   <Pic key={i} img={im} alt={`Question ${q.number} figure`} />
                 ))}
@@ -258,30 +302,37 @@ export default function PaperImport({ onImport, onCancel }) {
                   <button
                     key={o.label}
                     type="button"
-                    className={`pi-opt${o.isCorrect ? " ok" : ""}`}
+                    className={`pi-opt${o.isCorrect ? " ok" : ""}${q.candidateChoice === o.label ? " chosen" : ""}`}
                     onClick={() => setCorrect(qi, o.label)}
                     title="Click to mark as the correct answer"
                   >
                     <b>{o.label}.</b>
-                    <span>{o.text}</span>
-                    <Pic img={o.image} alt={`Option ${o.label}`} />
-                    {o.isCorrect && (
-                      <span style={{ marginLeft: "auto" }}>✓</span>
+                    {o.snapshot ? (
+                      <Pic img={o.snapshot} alt={`Option ${o.label}`} />
+                    ) : (
+                      <>
+                        <span>{o.text}</span>
+                        <Pic img={o.image} alt={`Option ${o.label}`} />
+                      </>
                     )}
+                    <span style={{ marginLeft: "auto", whiteSpace: "nowrap" }}>
+                      {q.candidateChoice === o.label && "● chosen "}
+                      {o.isCorrect && "✓"}
+                    </span>
                   </button>
                 ))}
                 {q.flags.length > 0 && (
                   <div className="pi-flag">⚠ {q.flags.join(", ")}</div>
                 )}
               </div>
-            )
-          ),
-        )}
+            </div>
+          );
+        })}
       </div>
-      {!showAll && paper.questions.length > shown.length && (
+      {!showAll && !onlyFlagged && pool.length > shown.length && (
         <div className="pi-actions">
           <button className="pi-btn" onClick={() => setShowAll(true)}>
-            Show all {paper.questions.length} questions
+            Show all {pool.length} questions
           </button>
         </div>
       )}

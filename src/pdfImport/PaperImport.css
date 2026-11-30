@@ -146,3 +146,16 @@
 .pi-err {
   color: var(--pi-bad);
 }
+.pi-opt.chosen {
+  border-style: dashed;
+  border-width: 2px;
+}
+.pi-passage {
+  border-left: 3px solid var(--pi-line);
+  padding: 6px 12px;
+  margin: 14px 0 6px;
+  font-size: 0.95em;
+}
+.pi-passage .pi-text {
+  margin-top: 4px;
+}

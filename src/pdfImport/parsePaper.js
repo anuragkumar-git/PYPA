@@ -2,6 +2,7 @@
  * parsePaper.js — pure helpers (no DOM, no pdf.js): turn text runs into lines / text / metadata.
  */
 
+export const hasIndic = (t) => /[\u0900-\u0DFF]/.test(t);
 export const isWhite = (c) => c[0] >= 250 && c[1] >= 250 && c[2] >= 250;
 export const isGreen = (c) => c[1] > c[0] + 40 && c[1] > c[2] + 40;
 export const isRed = (c) => c[0] > c[1] + 80 && c[0] > c[2] + 80;
@@ -41,9 +42,12 @@ export function buildLines(runs) {
     if (l) l.runs.push(r); else lines.push({ y: r.y, fs: r.fs, runs: [r] });
   }
   for (const r of small) {
-    const l = lines.find((ln) => ln.y - r.y > 0.2 * ln.fs && ln.y - r.y < 0.9 * ln.fs && r.x >= Math.min(...ln.runs.map((q) => q.x)) - 2);
-    if (l) l.runs.push({ ...r, sup: true });
-    else lines.push({ y: r.y, fs: r.fs, runs: [r] });
+    const minX = (ln) => Math.min(...ln.runs.map((q) => q.x));
+    // raised and smaller than the line → superscript; same baseline → ordinary text in a slightly smaller font
+    const sup = lines.find((ln) => ln.y - r.y > 0.12 * ln.fs && ln.y - r.y < 0.9 * ln.fs && r.x >= minX(ln) - 2);
+    if (sup) { sup.runs.push({ ...r, sup: true }); continue; }
+    const same = lines.find((ln) => Math.abs(ln.y - r.y) <= Math.max(0.12 * ln.fs, 0.8));
+    if (same) same.runs.push(r); else lines.push({ y: r.y, fs: r.fs, runs: [r] });
   }
   for (const ln of lines) {
     ln.runs.sort((a, b) => a.x - b.x);
@@ -52,7 +56,7 @@ export function buildLines(runs) {
       const piece = r.sup ? toSup(r.text) : r.text;
       if (prev) {
         const gap = r.x - prev.x2;
-        if (gap > 0.9 * ln.fs && !/\s$/.test(text)) text += ' | ';
+        if (gap > 0.9 * ln.fs && !/\s$/.test(text) && !hasIndic(piece) && !hasIndic(text)) text += ' | ';
         else if (gap > 0.2 * ln.fs && !/\s$/.test(text) && !/^\s/.test(piece)) text += ' ';
       }
       text += piece;
@@ -103,7 +107,10 @@ export function linesToText(lines, rightLimit) {
 
 /** "Test Date | 27/03/2026" style header → metadata. */
 export function parseHeader(lines) {
-  const meta = { headerLines: lines.map((l) => l.text).filter(Boolean) };
+  // Only exam facts are kept. The sheet also carries personal data (name, roll / registration number, centre,
+  // photos) which is deliberately dropped.
+  const KEEP = /^(Test\s*Date|Test\s*Time|Subject|Exam|Shift|\*?\s*Note|Correct Answer|Incorrect Answer|\d\.\s)/i;
+  const meta = { headerLines: lines.map((l) => l.text).filter((t) => t && KEEP.test(t)) };
   const kv = (label) => {
     const re = new RegExp(`^${label}\\s*\\|?\\s*:?\\s*(.+)$`, 'i');
     for (const t of meta.headerLines) { const m = t.match(re); if (m) return m[1].replace(/^\|\s*/, '').trim(); }
@@ -147,3 +154,74 @@ export function factorOutPassages(questions, minChars = 160) {
     } else i++;
   }
 }
+
+
+/** Split a line into segments (runs that touch each other). Labels such as "Q.11" or "A. Text" are one segment. */
+export function splitSegments(ln) {
+  const segs = [];
+  let cur = null;
+  for (const r of ln.runs.filter((q) => !q.sup)) {
+    // "Q.66" / "Ans" are labels: whatever follows is a new segment even when the gap is small
+    const labelDone = cur && (/^Q\.?\s*\d+$/i.test(cur.text.trim()) ? !/^[\d.]/.test(r.text.trim()) : cur.text.trim() === 'Ans');
+    const maxGap = cur && /^Q\.?\s*\d+$/i.test(cur.text.trim()) ? 0.18 * ln.fs : 0.85 * ln.fs;   // the digits of a label touch each other; the question text does not
+    if (cur && !labelDone && r.x - cur.x2 <= maxGap) { cur.runs.push(r); cur.x2 = Math.max(cur.x2, r.x2); cur.text += r.text; }
+    else { cur = { x: r.x, x2: r.x2, y: ln.y, fs: ln.fs, runs: [r], text: r.text }; segs.push(cur); }
+  }
+  return segs;
+}
+
+/** Browser "Print to PDF" header/footer lines: date + URL on top, URL + "3/87" at the bottom. */
+export function isChromeLine(text, y, pageH) {
+  const edge = y < 40 || y > pageH - 40;
+  if (!edge) return false;
+  return /https?:\/\/|digialm|^\d{1,2}\/\d{1,2}\/\d{2,4},\s*\d{1,2}:\d{2}|^\d+\s*\/\s*\d+$|\bwww\./i.test(text.trim());
+}
+
+export const INFO_LABEL = /^(Question\s*Type|Question\s*ID|Option\s*\d+\s*ID|Status|Chosen\s*Option)\s*:/i;
+
+/** "Question ID : 441…", "Chosen Option : D" … lines → structured info. */
+export function parseInfo(lines) {
+  const info = { type: null, questionId: null, optionIds: [], status: null, chosen: null };
+  const rows = lines.map((l) => ({ y: l.y, text: l.text.replace(/\s+\|\s+/g, ' ').replace(/\s+/g, ' ').trim() }));
+  const statusIdx = rows.findIndex((r) => /^Status\s*:/i.test(r.text));
+  const chosenIdx = rows.findIndex((r) => /^Chosen\s*Option\s*:/i.test(r.text));
+  for (const r of rows) {
+    let m;
+    if ((m = r.text.match(/^Question\s*Type\s*:\s*(.*)$/i))) info.type = m[1].trim() || null;
+    else if ((m = r.text.match(/^Question\s*ID\s*:\s*(\S+)/i))) info.questionId = m[1];
+    else if ((m = r.text.match(/^Option\s*(\d+)\s*ID\s*:\s*(\S+)/i))) info.optionIds[+m[1] - 1] = m[2];
+    else if ((m = r.text.match(/^Chosen\s*Option\s*:\s*(.*)$/i))) info.chosen = m[1].trim();
+  }
+  if (statusIdx >= 0) {   // the status can wrap onto a second line ("Not Attempted and / Marked For Review")
+    const end = chosenIdx > statusIdx ? chosenIdx : rows.length;
+    info.status = rows.slice(statusIdx, end).map((r) => r.text.replace(/^Status\s*:\s*/i, '')).join(' ').trim() || null;
+  }
+  return info;
+}
+
+/** "--", "", "None" → null; "3" → "C"; "D" → "D" */
+export function chosenToLabel(raw) {
+  if (!raw) return null;
+  const t = raw.trim();
+  if (/^\d$/.test(t)) return String.fromCharCode(64 + +t);
+  if (/^[A-Ea-e]$/.test(t)) return t.toUpperCase();
+  return null;
+}
+
+/**
+ * Skia/Chrome writes Indic text in *visual* order: the vowel sign "િ" is emitted before its consonant and a
+ * "reph" can come out as NUL. Put them back into logical (Unicode) order so the text reads correctly.
+ */
+export function fixIndicVisualOrder(text) {
+  if (!/[\u0900-\u0DFF\u0001]/.test(text)) return text;
+  const guj = '[\u0A95-\u0AB9]', dev = '[\u0915-\u0939]';
+  const clusterG = `(${guj}(?:\u0ACD${guj})*)`, clusterD = `(${dev}(?:\u094D${dev})*)`;
+  return text
+    .replace(new RegExp(clusterG + '\u0001', 'g'), 'ર્$1')                 // reph: drawn after the cluster, belongs before it
+    .replace(new RegExp(clusterD + '\u0001', 'g'), 'र्$1')
+    .replace(new RegExp('\u0ABF' + clusterG, 'g'), '$1\u0ABF')            // i-matra: drawn before the cluster, belongs after it
+    .replace(new RegExp('\u093F' + clusterD, 'g'), '$1\u093F')
+    .replace(/\u0A82([\u0AC1\u0AC2])/g, '$1\u0A82')                      // anusvara after the lower vowel sign
+    .replace(/[\u0000\u0001]/g, '');
+}
+

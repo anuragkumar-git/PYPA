@@ -3,176 +3,376 @@
  *
  *   const paper = await extractPaper(file, { onProgress });
  *
- * Works for the "response sheet" PDFs (Adda247 / RRB style): Q.n label, question cell, "Ans" row,
- * one row per option, correct option drawn in green (+ tick icon), wrong ones in red (+ cross icon).
- * Everything runs in the browser; nothing is uploaded anywhere.
+ * Reads browser-printed candidate "response sheets" (iON / Adda247 / Prepp style): per question a "Q.n" label,
+ * the question, an "Ans" row with the options (A–D or 1–4), the correct one in green with a tick, and optionally a
+ * "Question ID … Status … Chosen Option" box. Nothing is hard-coded to one layout: labels, columns and rows are
+ * located from the text itself and from the rendered ink. Everything runs in the browser.
  */
 import { readTextRuns } from './pdfRuns.js';
-import { renderPage, findInk, colourCensus, cropToBlob, findHLines, findVLine } from './imageCrop.js';
-import { splitHiddenText, buildLines, linesToText, parseHeader, factorOutPassages, isGreen, isRed } from './parsePaper.js';
+import { rasterizePage, releaseRaster, buildInk, inkBBox, rowProfile, bandsOf, isRuleBand, quietestRow, frameColumn, colourCensus, cropToBlob } from './imageCrop.js';
+import {
+  splitHiddenText, buildLines, splitSegments, linesToText, parseHeader, factorOutPassages, fixIndicVisualOrder, hasIndic,
+  isChromeLine, INFO_LABEL, parseInfo, chosenToLabel, isGreen, isRed,
+} from './parsePaper.js';
 
-const Q_LABEL = /^Q\.?\s*(\d+)$/;
-const OPT_LABEL = /^\s*\(?([A-Ea-e])[.)]\s?/;
-const EXTRACTOR_VERSION = 1;
+const Q_LABEL = /^Q\.?\s*(\d+)$/i;
+const OPT_LABEL = /^\s*\(?([A-Ea-e]|[1-9])[.)]\s?/;
+const SECTION = /^Section\s*:/i;
+const EXTRACTOR_VERSION = 2;
 
-const runBox = (r, padX = 0.7, padY = 1.0) => ({
-  x0: r.x - padX, x1: r.x2 + padX, y0: r.y - 0.95 * r.fs - padY, y1: r.y + 0.3 * r.fs + padY,
-});
-const overlaps = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
-
-/** "Q.11" can be split into several text runs ("Q.1" + "1"), so join the left-column runs of each line first. */
-function findQLabels(runs) {
-  const rows = [];
-  for (const r of runs.filter((q) => q.x < 55).sort((a, b) => a.y - b.y || a.x - b.x)) {
-    const row = rows.find((w) => Math.abs(w.y - r.y) < 2);
-    if (row) row.parts.push(r); else rows.push({ y: r.y, parts: [r] });
-  }
-  return rows
-    .map((w) => ({ y: w.y, x: w.parts[0].x, text: w.parts.sort((a, b) => a.x - b.x).map((p) => p.text).join('').trim() }))
-    .filter((w) => Q_LABEL.test(w.text));
-}
+// Indic scripts put marks well above and below the line, so their text boxes are taller
+const box = (r, up = 1.15, down = 0.4, padX = 0.7) => {
+  const ind = hasIndic(r.text);
+  return { x0: r.x - padX, x1: r.x2 + padX, y0: r.y - (ind ? Math.max(up, 1.45) : up) * r.fs, y1: r.y + (ind ? Math.max(down, 0.7) : down) * r.fs };
+};
+const inside = (b, x, y) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1;
+const median = (a) => { const s = [...a].sort((p, q) => p - q); return s.length ? s[Math.floor(s.length / 2)] : null; };
 
 async function toBytes(src) {
   if (typeof src === 'string') return new Uint8Array(await (await fetch(src)).arrayBuffer());
   if (src instanceof Uint8Array) return src;
   if (src instanceof ArrayBuffer) return new Uint8Array(src);
-  return new Uint8Array(await src.arrayBuffer()); // File | Blob
+  return new Uint8Array(await src.arrayBuffer());
+}
+
+/** Read one page into content lines, labels, info boxes… (no pixels needed yet). */
+async function readPage(page, lib, pageNo) {
+  const vp = page.getViewport({ scale: 1 });
+  const pageW = vp.width, pageH = vp.height;
+  const raw = (await readTextRuns(page, lib)).filter((r) => !r.rotated);
+  const { visible, sections: whiteBars } = splitHiddenText(raw);
+
+  // 1. browser header/footer and the "Question ID … Chosen Option" boxes are not content
+  const lines0 = buildLines(visible);
+  const hard = [];   // rectangles that must never be analysed as content
+  const chromeLines = lines0.filter((l) => isChromeLine(l.text, l.y, pageH));
+  for (const l of chromeLines) hard.push({ x0: l.x0 - 2, x1: l.x2 + 2, y0: l.y - 1.2 * l.fs, y1: l.y + 0.5 * l.fs });
+  const infoLines = lines0.filter((l) => !chromeLines.includes(l) && splitSegments(l).some((s) => INFO_LABEL.test(s.text.trim())));
+  // group info lines into boxes: consecutive lines (pitch < 3 line heights) sharing the same column
+  const groups = [];
+  for (const l of infoLines.sort((a, b) => a.y - b.y)) {
+    const g = groups[groups.length - 1];
+    if (g && l.y - g.lines[g.lines.length - 1].y < 3 * l.fs) g.lines.push(l); else groups.push({ lines: [l] });
+  }
+  for (const g of groups) {
+    const segs = g.lines.flatMap((l) => splitSegments(l));
+    const fs = g.lines[0].fs;
+    const lastY = g.lines[g.lines.length - 1].y;
+    const x0 = Math.min(...segs.map((s) => s.x)) - 10, x1 = Math.max(...segs.map((s) => s.x2)) + 10;
+    // a wrapped "Status" value adds one more line below the last label line when "Chosen Option" is missing; be generous
+    g.rect = { x0, x1, y0: g.lines[0].y - 1.15 * fs - 7, y1: lastY + 0.5 * fs + 7 };
+    g.y = g.lines[0].y;
+    hard.push(g.rect);
+  }
+  // runs inside a hard rectangle are dropped (everything else stays)
+  const runs = visible.filter((r) => !hard.some((h) => inside(h, (r.x + r.x2) / 2, r.y - 0.3 * r.fs)));
+  const lines = buildLines(runs);
+  for (const l of lines) l.segs = splitSegments(l);
+
+  // 2. section bars ("Section : Part A …"), white or grey
+  const sections = [...whiteBars.map((b) => ({ y: b.y, name: b.name }))];
+  for (const l of lines) {
+    if (SECTION.test(l.text) && l.segs[0]?.x < pageW * 0.4) sections.push({ y: l.y, name: l.text.replace(SECTION, '').replace(/\s*\|\s*/g, ' ').trim(), line: l });
+  }
+  const sectionLines = new Set(sections.map((s) => s.line).filter(Boolean));
+  const content = lines.filter((l) => !sectionLines.has(l));
+
+  // 3. block anchors
+  const qLabels = [];
+  for (const l of content) {
+    const s = l.segs[0];
+    if (s && s.x < pageW * 0.3 && Q_LABEL.test(s.text.trim())) qLabels.push({ ...s, num: +s.text.trim().match(Q_LABEL)[1], line: l });
+  }
+  qLabels.sort((a, b) => a.y - b.y);
+  return { pageNo, pageW, pageH, runs, allRuns: raw, lines: content, sections, qLabels, infoGroups: groups, hard, headerLines: lines.filter((l) => !chromeLines.includes(l)) };
 }
 
 export async function extractPaper(source, opts = {}) {
   const { scale = 3, onProgress, signal, fileName = source?.name ?? null } = opts;
   const lib = opts.pdfjsLib ?? (await import('pdfjs-dist'));
   const doc = await lib.getDocument({ data: await toBytes(source) }).promise;
+  let producer = '';
+  try { producer = (await doc.getMetadata())?.info?.Producer ?? ''; } catch { /* optional */ }
+  const indicVisual = opts.indicVisualOrder ?? /skia/i.test(producer);
+  const snapshots = opts.snapshots ?? 'auto';        // 'auto' = for Indic scripts, 'always', 'never'
 
-  const raw = [];            // per question, text still as lines
-  const sectionBars = [];    // {page, y, name}
+  const raw = [];
+  const sectionBars = [];
   const warnings = [];
   let header = null;
+  const headerAcc = [];
+  let qTextXs = [];
+  let prevQuestion = null;
 
   for (let pageNo = 1; pageNo <= doc.numPages; pageNo++) {
     if (signal?.aborted) throw new DOMException('Import cancelled', 'AbortError');
     onProgress?.({ page: pageNo, pages: doc.numPages, questions: raw.length });
     const page = await doc.getPage(pageNo);
-    const { visible: runs, sections } = splitHiddenText(await readTextRuns(page, lib));
-    sections.forEach((s) => sectionBars.push({ page: pageNo, ...s }));
+    const P = await readPage(page, lib, pageNo);
+    P.sections.forEach((s) => sectionBars.push({ page: pageNo, y: s.y, name: s.name }));
 
-    const qLabels = findQLabels(runs);
-    if (!qLabels.length) { page.cleanup(); continue; }   // ads, cover pages …
+    // an info box at the very top of the page belongs to the last question of the previous page (box split by a page break)
+    const firstQ = P.qLabels[0]?.y ?? Infinity;
+    for (const g of P.infoGroups.filter((g) => g.y < firstQ - 2)) {
+      if (prevQuestion && !prevQuestion.info.chosen) {
+        const extra = parseInfo(g.lines);
+        prevQuestion.info = { ...prevQuestion.info, ...Object.fromEntries(Object.entries(extra).filter(([, v]) => v && !(Array.isArray(v) && !v.length))) };
+      }
+    }
+    if (!header) headerAcc.push(...P.headerLines.filter((l) => l.y < (P.qLabels[0]?.y ?? Infinity) - 10));
+    if (P.qLabels.length && !header) header = headerAcc;
+    if (!P.qLabels.length) { page.cleanup(); continue; }
 
-    const R = await renderPage(page, scale);
-    const pageH = R.canvas.height / scale;
-    const hl = findHLines(R, 80, 400);
-    const above = (y, d, min = -Infinity) => hl.filter((v) => v <= y - d && v >= min).pop();
-    const below = (y, d, max = Infinity) => hl.find((v) => v >= y + d && v <= max);
+    const R = await rasterizePage(page, scale);
+    // soft masks: every piece of text + the tick/cross icon cells
+    const soft = P.allRuns.map((r) => box(r, 1.15, 0.4));
+    const optLabelsByBlock = [];
 
-    if (!header) header = buildLines(runs.filter((r) => r.y < qLabels[0].y - 14));
+    // ---------- locate blocks -------------------------------------------------------------------
+    const blocks = [];
+    let prevBottom = 0;
+    for (let k = 0; k < P.qLabels.length; k++) {
+      const q = P.qLabels[k];
+      const nextY = P.qLabels[k + 1]?.y ?? Infinity;
+      const blockEnd = Number.isFinite(nextY) ? nextY - 1.15 * q.fs - 2.5 : R.pageH - 6;
+      const ans = P.lines.map((l) => l.segs[0]).find((s) => s && s.text.trim() === 'Ans' && s.x < P.pageW * 0.3 && s.y > q.y && s.y < nextY);
+      if (!ans) { warnings.push(`Q.${q.num}: "Ans" row not found on page ${pageNo} — skipped (question may continue on the next page)`); continue; }
+      // option labels: first segment after the Ans label column, consecutive A,B,C… or 1,2,3…
+      const cand = P.lines
+        .filter((l) => l.y >= ans.y - 3 && l.y < blockEnd)
+        .map((l) => l.segs.find((s) => s.x > ans.x2 + 3 && OPT_LABEL.test(s.text)))
+        .filter(Boolean)
+        .sort((a, b) => a.y - b.y);
+      let style = null;
+      const labels = [];
+      for (const s of cand) {
+        const t = s.text.match(OPT_LABEL)[1];
+        const idx = /\d/.test(t) ? +t - 1 : t.toUpperCase().charCodeAt(0) - 65;
+        const sty = /\d/.test(t) ? 'num' : 'alpha';
+        if (labels.length === 0 && idx !== 0) continue;
+        if (labels.length && (idx !== labels.length || sty !== style)) continue;
+        style = sty; labels.push(s);
+      }
+      blocks.push({ q, ans, labels, style, blockEnd, k });
+    }
+    for (const b of blocks) for (const lab of b.labels) soft.push({ x0: lab.x - 25, x1: lab.x - 0.6, y0: lab.y - 14, y1: lab.y + 9 });
+    buildInk(R, P.hard, soft);
 
-    for (let k = 0; k < qLabels.length; k++) {
-      const q = qLabels[k];
-      const num = +q.text.trim().match(Q_LABEL)[1];
-      const nextY = qLabels[k + 1]?.y ?? Infinity;
-      const ans = runs.find((r) => r.x < 50 && r.text.trim() === 'Ans' && r.y > q.y && r.y < nextY);
-      if (!ans) { warnings.push(`Q.${num}: "Ans" row not found, skipped`); continue; }
-      const blockEnd = Number.isFinite(nextY) ? nextY - 14 : pageH;
-
-      // ---- question cell -------------------------------------------------------------------------
-      const qTop = above(q.y, 6) ?? q.y - 12;
-      const qBottom = hl.filter((v) => v > q.y + 4 && v <= ans.y - 3).pop() ?? ans.y - 8;
-      const qRight = findVLine(R, 350, 590, qTop + 2, qBottom - 2) ?? 428;
-      const qRuns = runs.filter((r) => r.x >= 55 && r.x < qRight && r.y >= q.y - 4 && r.y < qBottom);
-      const rzRuns = runs.filter((r) => r.x >= qRight && r.y >= qTop && r.y < qBottom);
-      const qLines = buildLines(qRuns);
-
+    // ---------- per block ----------------------------------------------------------------------
+    for (const b of blocks) {
+      const { q, ans, labels, blockEnd } = b;
       const flags = [];
-      const qRegion = { x0: 58.6, x1: qRight - 1, y0: qTop + 1.2, y1: qBottom - 1.2 };
-      const qInk = findInk(R, qRegion, qRuns.map((r) => runBox(r)));
+      const info = (() => { const g = P.infoGroups.find((g) => g.y >= q.y - 2 && g.y < (P.qLabels[b.k + 1]?.y ?? Infinity)); return g ? parseInfo(g.lines) : {}; })();
+
+      // question text start column: first segment after the label on its line (else learned from other questions)
+      const afterLabel = q.line.segs.find((s) => s.x > q.x2 + 1);
+      if (afterLabel) qTextXs.push(afterLabel.x);
+      const qTextX = afterLabel?.x ?? median(qTextXs) ?? q.x2 + 1.2 * q.fs;
+      const optX = labels.length ? Math.min(...labels.map((l) => l.x)) : qTextX;
+      const optColX = Math.min(optX, qTextX);   // wrapped option lines return to the cell's left margin
+
+      // right limit: a tall dark vertical rule (page frame) if there is one, else the page margin
+      const frameX = frameColumn(R, R.dark, optX + 40, R.pageW - 2, q.y, Math.min(blockEnd, q.y + 120), 0.6);
+      const rightEdge = (frameX ?? R.pageW - 10) - 1;
+
+      // ---- comprehension passage printed above the label ("Comprehension: …" + "SubQuestion No : 66") --------
+      let passageLines = null, passageImages = [];
+      {
+        const prevInfo = P.infoGroups.filter((g) => g.y < q.y - 2 && g.y >= (P.qLabels[b.k - 1]?.y ?? -1)).pop();
+        const prevEnd = Math.max(prevBottom, prevInfo ? prevInfo.rect.y1 : 0, 0);
+        const pre = P.lines.filter((l) => l.y > prevEnd + 1 && l.y < q.y - 2);
+        const compI = pre.findIndex((l) => /^Comprehension\b/i.test(l.text));
+        const subI = pre.findIndex((l) => /^Sub\s*Question\s*No/i.test(l.text));
+        if (compI >= 0) {
+          const start = pre[compI], endY = subI >= 0 ? pre[subI].y - 0.5 : q.y - 2;
+          passageLines = pre.filter((l) => l.y >= start.y - 0.5 && l.y < endY);
+          const reg = { x0: Math.max(0, start.segs[0].x - 1.5), x1: rightEdge, y0: start.y - 1.15 * start.fs - 1.5, y1: (subI >= 0 ? pre[subI].y - 1.15 * pre[subI].fs : q.y - 1.15 * q.fs) - 0.5 };
+          const pr = passageLines.flatMap((l) => l.segs.flatMap((sg) => sg.runs));
+          const pInk = inkBBox(R, R.resid, reg);
+          if (pInk) passageImages.push(await cropToBlob(R, pInk, { pad: 3, clip: reg, avoid: pr.map((r) => box(r, 1.0, 0.3)) }));
+        }
+      }
+
+      // ---- option rows from the ink profile of the option column ----------------------------------
+      let qTop = q.y - 1.15 * q.fs - 1.5;
+      {
+        const up = { x0: Math.max(0, qTextX - 1.5), x1: rightEdge, y0: Math.max(prevBottom + 0.5, q.y - 26), y1: qTop + 0.5 };
+        if (up.y1 - up.y0 > 2) {
+          const prof = rowProfile(R, R.dark, up);
+          const bs = bandsOf(prof, 1).filter((bd) => !isRuleBand(prof, bd));
+          for (let i = bs.length - 1; i >= 0 && qTop - bs[i].y1 <= 1.6; i--) qTop = Math.min(qTop, bs[i].y0 - 0.5);
+        }
+      }
+      const qTextSegs = P.lines.filter((l) => l.y > q.y - 3 && l.y < (labels[0]?.y ?? ans.y) - 3).flatMap((l) => l.segs).filter((s) => s !== q && s.x > q.x2 + 0.5);
+      const ext = labels.map(() => null);
+      let firstOptTop = blockEnd;
+      if (labels.length) {
+        const region = { x0: optColX - 1, x1: rightEdge, y0: ans.y - 1.15 * ans.fs - 12, y1: blockEnd };
+        const iconCells = labels.map((l) => ({ x0: l.x - 25, x1: l.x - 0.6, y0: l.y - 14, y1: l.y + 9 }));
+        const prof = rowProfile(R, R.dark, region, [...qTextSegs.map((s) => box(s, 1.15, 0.4)), ...iconCells]);
+        const bands = bandsOf(prof, 1).filter((bd) => !isRuleBand(prof, bd));
+        const take = (j, y0, y1) => { ext[j] = ext[j] ? { y0: Math.min(ext[j].y0, y0), y1: Math.max(ext[j].y1, y1) } : { y0, y1 }; };
+        const loose = [];
+        for (const band of bands) {
+          const inB = labels.map((l, j) => [l.y, j]).filter(([y]) => y >= band.y0 - 1.5 && y <= band.y1 + 1.5).map(([, j]) => j);
+          if (!inB.length) { loose.push(band); continue; }          // wrapped line, numerator above a fraction, stray border …
+          let from = band.y0;
+          for (let t = 0; t < inB.length - 1; t++) {               // two labels in one band (rows touch) → cut at the quietest row
+            const cut = quietestRow(prof, labels[inB[t]].y + 1, labels[inB[t + 1]].y - 1);
+            take(inB[t], from, cut); from = cut;
+          }
+          take(inB[inB.length - 1], from, band.y1);
+        }
+        // A loose band belongs to the nearest option only if it is about one line-gap away AND of the right kind:
+        // text may only continue an option downwards (wrapped line); a picture only joins an option that is itself a picture
+        // (numerator above a fraction). Anything else (a question's own formula image, a stray border) is not option content.
+        const optBox = ext.map((e) => (e ? inkBBox(R, R.resid, { x0: optX - 1, x1: rightEdge, y0: e.y0, y1: e.y1 }) : null));
+        const optGraphic = optBox.map(Boolean);
+        const lastBase = labels.map((l) => l.y);
+        for (const band of loose) {
+          const onTextLines = P.lines.filter((l) => l.y >= band.y0 - 1 && l.y <= band.y1 + 3 && l.segs.some((sg) => sg.x2 > optColX && sg.x < rightEdge));
+          if (onTextLines.length) {
+            // a wrapped text line continues the nearest option above it (measured by baselines, so tall marks don't matter)
+            const yb = Math.max(...onTextLines.map((l) => l.y));
+            let best = -1;
+            labels.forEach((l, j) => { if (l.y < yb && ext[j] && (best < 0 || lastBase[j] > lastBase[best])) best = j; });
+            if (best >= 0 && yb - lastBase[best] <= 2.0 * ans.fs) { take(best, band.y0, band.y1); lastBase[best] = yb; }
+            continue;
+          }
+          const bb = inkBBox(R, R.resid, { x0: optX - 1, x1: rightEdge, y0: band.y0, y1: band.y1 });
+          if (!bb) continue;
+          let best = -1, bestGap = Infinity;
+          ext.forEach((e, j) => {
+            if (!e || !optGraphic[j] || bb.x0 < optBox[j].x0 - 4 || bb.x1 > optBox[j].x1 + 4) return;
+            const gap = band.y1 < e.y0 ? e.y0 - band.y1 : band.y0 > e.y1 ? band.y0 - e.y1 : 0;
+            if (gap < bestGap) { bestGap = gap; best = j; }
+          });
+          if (best >= 0 && bestGap <= 0.8 * ans.fs) take(best, band.y0, band.y1);
+        }
+        for (let j = 0; j < labels.length; j++) if (!ext[j]) ext[j] = { y0: labels[j].y - 1.15 * labels[j].fs, y1: labels[j].y + 0.4 * labels[j].fs };
+        firstOptTop = ext[0].y0;
+      } else flags.push('options-not-found');
+
+      // ---- question ------------------------------------------------------------------------------
+      const qBottom = Math.max(qTop + 4, firstOptTop - 0.3);
+      const qRegion = { x0: Math.max(0, qTextX - 1.5), x1: rightEdge, y0: qTop, y1: qBottom };
+      const qSegs = P.lines.filter((l) => l.y > q.y - 3 && l.y < qBottom).flatMap((l) => l.segs).filter((s) => s !== q && s.x > q.x2 + 0.5 && s.x < rightEdge);
+      const qRuns = qSegs.flatMap((s) => s.runs);
+      const qLines = buildLines(qRuns);
       const images = [];
+      const qInk = inkBBox(R, R.resid, qRegion);
       if (qInk) {
         let rect = qInk;
-        const inline = qLines.some((ln) =>
-          ln.y - 0.95 * ln.fs < qInk.y1 && ln.y + 0.3 * ln.fs > qInk.y0 && (ln.x0 < qInk.x0 - 1 || ln.x2 > qInk.x1 + 1));
-        if (inline) {   // picture sits inside a sentence → keep sentence + picture together
-          const boxes = qRuns.map((r) => runBox(r));
-          rect = {
-            x0: Math.min(qInk.x0, ...boxes.map((b) => b.x0)), y0: Math.min(qInk.y0, ...boxes.map((b) => b.y0)),
-            x1: Math.max(qInk.x1, ...boxes.map((b) => b.x1)), y1: Math.max(qInk.y1, ...boxes.map((b) => b.y1)),
-          };
+        const overlap = (ln) => Math.min(ln.y + 0.25 * ln.fs, qInk.y1) - Math.max(ln.y - 0.85 * ln.fs, qInk.y0);
+        const inline = qLines.some((ln) => overlap(ln) >= 2.2 && (ln.x0 < qInk.x0 - 1 || ln.x2 > qInk.x1 + 1));
+        if (inline) {
+          const bs = qRuns.map((r) => box(r, 1.0, 0.3));
+          rect = { x0: Math.min(qInk.x0, ...bs.map((x) => x.x0)), y0: Math.min(qInk.y0, ...bs.map((x) => x.y0)), x1: Math.max(qInk.x1, ...bs.map((x) => x.x1)), y1: Math.max(qInk.y1, ...bs.map((x) => x.y1)) };
           flags.push('mixed-content');
         }
-        images.push(await cropToBlob(R, rect, { pad: 3, clip: qRegion, avoid: inline ? [] : qRuns.map((r) => runBox(r)) }));
+        images.push(await cropToBlob(R, rect, { pad: 3, clip: qRegion, avoid: inline ? [] : qRuns.map((r) => box(r, 1.0, 0.3)) }));
       }
 
-      // ---- option rows ---------------------------------------------------------------------------
-      const cand = runs
-        .filter((r) => r.x > 68 && r.x < 100 && r.y >= ans.y - 3 && r.y < blockEnd && OPT_LABEL.test(r.text))
-        .sort((a, b) => a.y - b.y);
-      const labels = [];
-      for (const r of cand) {
-        const L = r.text.match(OPT_LABEL)[1].toUpperCase();
-        if (L === String.fromCharCode(65 + labels.length)) labels.push(r);
-      }
+      // ---- options -------------------------------------------------------------------------------
       const options = [];
       for (let j = 0; j < labels.length; j++) {
-        const lab = labels[j], b = lab.y, nextB = labels[j + 1]?.y ?? Infinity;
-        const prevBottom = j ? options[j - 1]._bottom : qBottom;
-        const top = above(b, 6, prevBottom - 1) ?? prevBottom;
-        const bottom = below(b, 2.5, Math.min(nextB - 6, blockEnd)) ?? b + 9;
-        const rowRuns = runs.filter((r) => r.x >= lab.x - 2 && r.y > top && r.y < bottom);
+        const lab = labels[j], { y0, y1 } = ext[j];
+        const rowRuns = P.lines.filter((l) => l.y >= y0 - 0.5 && l.y <= y1 + 0.35 * l.fs).flatMap((l) => l.segs).filter((s) => s.x >= optColX - 2 && s.x < rightEdge).flatMap((s) => s.runs);
         const text = linesToText(buildLines(rowRuns), -Infinity).replace(OPT_LABEL, '').trim();
-
-        const region = { x0: lab.x, x1: 575, y0: top + 1.2, y1: bottom - 1.2 };
-        const ink = findInk(R, region, rowRuns.map((r) => runBox(r)));
-        const image = ink ? await cropToBlob(R, ink, { pad: 2, clip: region, avoid: rowRuns.map((r) => runBox(r)) }) : null;
-
-        const icon = colourCensus(R, { x0: 57, x1: lab.x - 1, y0: top + 1.2, y1: bottom - 1.2 });
+        const region = { x0: lab.x, x1: rightEdge, y0: y0 - 0.5, y1: y1 + 0.5 };
+        const ink = inkBBox(R, R.resid, region);
+        const image = ink ? await cropToBlob(R, ink, { pad: 2, clip: region, avoid: rowRuns.map((r) => box(r, 1.0, 0.3)) }) : null;
+        const icon = colourCensus(R, { x0: lab.x - 24, x1: lab.x - 0.6, y0: lab.y - 12, y1: lab.y + 7 });
         const greenMark = rowRuns.some((r) => isGreen(r.color)) || (icon.green >= 50 && icon.green > icon.red);
-        const redMark = rowRuns.some((r) => isRed(r.color)) || icon.red >= 50;
-        options.push({ label: String.fromCharCode(65 + j), text, image, isCorrect: greenMark, _wrong: redMark, _bottom: bottom });
+        const wrong = rowRuns.some((r) => isRed(r.color)) || icon.red >= 50;
+        const textGreen = rowRuns.some((r) => isGreen(r.color)), textRed = rowRuns.some((r) => isRed(r.color));
+        const iconGreen = icon.green >= 50 && icon.green > icon.red, iconRed = icon.red >= 50;
+        let snapshot = null;
+        if (snapshots === 'always' || (snapshots === 'auto' && hasIndic(text))) {
+          const bs = rowRuns.map((r) => box(r, 1.0, 0.35));
+          const labRun = rowRuns.find((r) => Math.abs(r.y - lab.y) < 2 && r.x >= lab.x - 1 && OPT_LABEL.test(r.text));
+          const white = [{ x0: lab.x - 25, x1: lab.x - 0.6, y0: lab.y - 9, y1: lab.y + 2.2 }];          // tick / cross icon
+          if (labRun) {                                                                                  // the "1." label itself
+            const n = labRun.text.match(OPT_LABEL)[0].length;
+            white.push({ x0: labRun.x - 0.5, x1: labRun.x + labRun.adv.slice(0, n).reduce((a, c) => a + c, 0) + 0.5, y0: lab.y - 1.2 * lab.fs, y1: lab.y + 0.5 * lab.fs });
+          }
+          if (bs.length) {
+            const rect = { x0: Math.min(...bs.map((x) => x.x0), ink?.x0 ?? 1e9), y0: Math.min(...bs.map((x) => x.y0), ink?.y0 ?? 1e9), x1: Math.max(...bs.map((x) => x.x1), ink?.x1 ?? 0), y1: Math.max(...bs.map((x) => x.y1), ink?.y1 ?? 0) };
+            snapshot = await cropToBlob(R, rect, { pad: 1, clip: { x0: optColX - 1, x1: rightEdge, y0: y0 - 1, y1: y1 + 4 }, whiteout: white });
+          }
+        }
+        options.push({ label: String.fromCharCode(65 + j), text, image, snapshot, isCorrect: greenMark, _wrong: wrong, _icon: icon, _iconDisagrees: (textGreen && iconRed) || (textRed && iconGreen) });
       }
 
-      // ---- candidate's own choice (only present on attempted sheets; right of the question) --------
-      // UNVERIFIED on real attempted sheets (the sample PDF has none): accept "Chosen Option : 2" or a lone A–E / 1–5 token.
-      const rz = rzRuns.map((r) => r.text).join(' ').replace(/\s+/g, ' ').trim();
-      const cm = rz.match(/chosen\s*option\s*:?\s*([A-Ea-e1-5])\b/i) ?? rz.match(/^([A-Ea-e1-5])$/);
-      const candidateChoice = cm ? (/\d/.test(cm[1]) ? String.fromCharCode(64 + +cm[1]) : cm[1].toUpperCase()) : null;
+      let qSnapshot = null;
+      if (snapshots === 'always' || (snapshots === 'auto' && qSegs.some((s) => hasIndic(s.text)))) {
+        const bs = qRuns.map((r) => box(r, 1.0, 0.3));
+        if (bs.length) qSnapshot = await cropToBlob(R, { x0: Math.min(...bs.map((x) => x.x0)), y0: Math.min(...bs.map((x) => x.y0), qInk?.y0 ?? 1e9), x1: Math.max(...bs.map((x) => x.x1), qInk?.x1 ?? 0), y1: Math.max(...bs.map((x) => x.y1), qInk?.y1 ?? 0) }, { pad: 1, clip: qRegion });
+      }
 
-      raw.push({
-        number: num, pageNo, y: q.y, qLines, images, options, candidateChoice, flags,
-      });
+      prevBottom = ext.length ? Math.max(...ext.filter(Boolean).map((e) => e.y1), 0) : qBottom;
+      const entry = { number: q.num, pageNo, y: q.y, qLines, passageLines, passageImages, images, snapshot: qSnapshot, options, info, flags, optionStyle: b.style };
+      if (opts.debug) entry.debug = { hard: P.hard.map((h) => [h.x0, h.y0, h.x1, h.y1].map((v) => +v.toFixed(1))), lines: P.lines.filter((l) => l.y > q.y - 3 && l.y < blockEnd).map((l) => [+l.y.toFixed(1), l.segs.map((sg) => [sg.text.slice(0, 10), +sg.x.toFixed(1)])]), icons: options.map((o) => o._icon), labx: labels.map((l) => +l.x.toFixed(1)), q: [q.x, q.y], qTextX, optX, frameX, rightEdge, qRegion, qInk, qBottom, firstOptTop, ext, optInk: options.map((o) => !!o.image) };
+      raw.push(entry);
+      prevQuestion = entry;
     }
-    R.canvas.width = R.canvas.height = 0;   // free the bitmap right away
+    releaseRaster(R);
     page.cleanup();
   }
 
-  // ---- assemble ---------------------------------------------------------------------------------
+  // ---------- assemble -----------------------------------------------------------------------------
   const rightLimit = Math.max(...raw.flatMap((r) => r.qLines.filter((l) => !l.isTable).map((l) => l.x2)), 0);
+  const passageLimit = Math.max(...raw.flatMap((r) => buildLines((r.passageLines ?? []).flatMap((l) => l.segs.flatMap((sg) => sg.runs))).filter((l) => !l.isTable).map((l) => l.x2)), 0);
   sectionBars.sort((a, b) => a.page - b.page || a.y - b.y);
   const meta = parseHeader(header ?? []);
+  const fix = (t) => (indicVisual ? fixIndicVisualOrder(t) : t);
+
+  // shared passages (comprehension sets): identical passage → one entry, referenced by passageId
+  const passages = [];
+  const passageOf = (r) => {
+    if (!r.passageLines) return null;
+    const lines = buildLines(r.passageLines.flatMap((l) => l.segs.flatMap((sg) => sg.runs)));
+    const text = fix(linesToText(lines, passageLimit)).replace(/^Comprehension\s*:?\s*/i, '').trim();
+    const key = text.replace(/\s+/g, ' ') + '|' + r.passageImages.map((i) => `${i.width}x${i.height}`).join(',');
+    let p = passages.find((x) => x.key === key);
+    if (!p) { p = { id: `p${passages.length + 1}`, key, text, images: r.passageImages }; passages.push(p); }
+    return p;
+  };
 
   const questions = raw.map((r, idx) => {
+    const pas = passageOf(r);
     const correct = r.options.filter((o) => o.isCorrect);
     const flags = [...r.flags];
-    const text = linesToText(r.qLines, rightLimit);
-    if (!text && !r.images.length) flags.push('empty-question');
-    if (r.options.length < 2) flags.push('options-not-found');
-    if (correct.length === 0) flags.push('no-correct-marked');
+    const text = fix(linesToText(r.qLines, rightLimit));
+    if (!text && !r.images.length && !r.snapshot) flags.push('empty-question');
+    if (r.options.length && r.options.length < 2) flags.push('options-not-found');
+    if (r.options.length && correct.length === 0) flags.push('no-correct-marked');
     if (correct.length > 1) flags.push('multiple-correct-marked');
-    r.options.forEach((o) => { if (!o.text && !o.image) flags.push(`empty-option-${o.label}`); });
+    r.options.forEach((o) => { if (!o.text && !o.image && !o.snapshot) flags.push(`empty-option-${o.label}`); });
+    if (r.options.some((o) => o._iconDisagrees)) flags.push('tick-colour-mismatch');
+    if (/[\u0000-\u0008\ufffd]/.test(text)) flags.push('text-has-bad-characters');
     const bar = [...sectionBars].reverse().find((s) => s.page < r.pageNo || (s.page === r.pageNo && s.y < r.y));
+    const choice = chosenToLabel(r.info.chosen);
     return {
-      id: `q${idx + 1}`,            // unique even if the sheet restarts numbering per section
+      id: `q${idx + 1}`,
+      ...(r.debug ? { debug: r.debug } : {}),
       number: r.number,
       section: bar?.name ?? meta.subject ?? null,
-      passage: null,
+      type: r.info.type ?? 'MCQ',
+      sourceId: r.info.questionId ?? null,
+      passage: pas ? pas.text : null,
+      passageId: pas ? pas.id : null,
       text,
       images: r.images,
-      options: r.options.map(({ label, text: t, image, isCorrect }) => ({ label, text: t, image, isCorrect })),
+      snapshot: r.snapshot,
+      options: r.options.map(({ label, text: t, image, snapshot, isCorrect }, j) => ({ label, text: fix(t), image, snapshot, isCorrect, sourceId: r.info.optionIds?.[j] ?? null })),
       correct: correct.length === 1 ? correct[0].label : null,
-      candidateChoice: r.candidateChoice,
+      candidateChoice: choice,
+      status: r.info.status ?? null,
       flags,
     };
   });
-  factorOutPassages(questions);
+  if (!passages.length) factorOutPassages(questions);   // fallback: identical long openings
 
   const sections = [];
   for (const q of questions) {
@@ -182,11 +382,12 @@ export async function extractPaper(source, opts = {}) {
   }
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     source: { fileName, pageCount: doc.numPages, extractedAt: new Date().toISOString(), extractorVersion: EXTRACTOR_VERSION },
     title: [meta.subject, meta.testDate, meta.testTime].filter(Boolean).join(' · ') || fileName || 'Imported paper',
     meta,
     sections,
+    passages: passages.map(({ id, text, images }) => ({ id, text, images })),
     questions,
     warnings,
   };
