@@ -2860,3 +2860,97 @@ footer {
     margin-left: 0;
   }
 }
+
+/* Bilingual (English / Gujarati) review + practice controls. Colours are neutral so they work in light and dark themes. */
+.bilingual-toggle {
+  display: inline-flex;
+  margin: 8px 0 12px;
+  border: 1px solid rgba(128, 128, 128, 0.45);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.bilingual-toggle-button {
+  padding: 6px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.bilingual-toggle-button + .bilingual-toggle-button {
+  border-left: 1px solid rgba(128, 128, 128, 0.45);
+}
+.bilingual-toggle-button.active {
+  background: rgba(37, 99, 235, 0.16);
+  font-weight: 600;
+}
+.bilingual-lang-badge {
+  display: inline-block;
+  margin: 10px 0 4px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.18);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.question-detail-gu {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(128, 128, 128, 0.5);
+}
+.guj-extracted-text {
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-left: 3px solid rgba(128, 128, 128, 0.5);
+  background: rgba(128, 128, 128, 0.08);
+  font-size: 0.9rem;
+}
+.guj-extracted-label {
+  display: block;
+  opacity: 0.65;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.option-languages {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.option-language + .option-language {
+  padding-top: 6px;
+  border-top: 1px dashed rgba(128, 128, 128, 0.4);
+}
+
+/* Exam bilingual language controls */
+.exam-language-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+.exam-language-switch button {
+  border: 1px solid #d5e2dc;
+  border-radius: 8px;
+  padding: 7px 12px;
+  background: #fff;
+  color: #36584c;
+  font-size: 12px;
+  font-weight: 700;
+}
+.exam-language-switch button.active {
+  border-color: #0d9278;
+  background: #eaf7f1;
+  color: #086b59;
+}
+.exam-language-unavailable {
+  color: #8b6a2b;
+  font-size: 12px;
+}
+.exam-question-copy[lang="gu"],
+.exam-option [lang="gu"] {
+  font-family: "Noto Sans Gujarati", "Nirmala UI", sans-serif;
+}

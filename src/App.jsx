@@ -88,6 +88,42 @@ function normalizePath(value) {
     .replace(/^\.\/+/, "")
     .replace(/^\/+/, "");
 }
+// ---- Bilingual (English + Gujarati) questions written by the answer-key importer ---------------------
+// Extra fields: question_guj_text, question_guj_image, question_guj_images[], options_guj_text[4],
+// option_guj_image_sources[4], hasGujarati, questionLang. English stays in the normal fields.
+const BILINGUAL_MODES = [
+  ["en", "English"],
+  ["gu", "ગુજરાતી"],
+  ["both", "Bilingual"],
+];
+function gujaratiImagePaths(q) {
+  const paths = [
+    q?.question_guj_image,
+    ...(Array.isArray(q?.question_guj_images) ? q.question_guj_images : []),
+    ...(Array.isArray(q?.option_guj_image_sources)
+      ? q.option_guj_image_sources
+      : []),
+    ...(Array.isArray(q?.options_guj_text)
+      ? q.options_guj_text.filter(isImagePath)
+      : []),
+  ];
+  return [
+    ...new Set(paths.filter((path) => typeof path === "string" && path.trim())),
+  ];
+}
+function hasGujarati(q) {
+  return Boolean(
+    q &&
+    (q.hasGujarati ||
+      (typeof q.question_guj_text === "string" && q.question_guj_text.trim()) ||
+      q.question_guj_image ||
+      (Array.isArray(q.options_guj_text) && q.options_guj_text.some(Boolean))),
+  );
+}
+// Gujarati-language questions (questionLang "gu") already hold Gujarati in the main fields: nothing to switch.
+function isBilingual(q) {
+  return hasGujarati(q) && q.questionLang !== "gu";
+}
 // Generate a predictable question ID from the paper ID and question number.
 function makeManualQuestionId(paperId, questionNumber) {
   return `${paperId}-Q${String(questionNumber).padStart(3, "0")}`;
@@ -284,6 +320,15 @@ function normalizeQuestion(raw, index, archivePaths = null) {
     });
   }
 
+  if (Array.isArray(q.options_guj_text)) {
+    q.options_guj_text = Array.from({ length: 4 }, (_, i) =>
+      typeof q.options_guj_text[i] === "string" ? q.options_guj_text[i] : "",
+    );
+  }
+  gujaratiImagePaths(q).forEach((path) =>
+    referencedPaths.push(normalizePath(path)),
+  );
+
   // CHANGED: ZIP paths are checked against extracted archive entries before import.
   // A standalone JSON cannot carry image bytes. Under the agreed workflow, image-bearing
   // banks must be ZIPs, so mark every referenced image as missing for JSON-only imports.
@@ -444,6 +489,8 @@ function App() {
   const [responseSheetUrl, setResponseSheetUrl] = useState("");
   const [responseSheetSourceLabel, setResponseSheetSourceLabel] = useState("");
   const [expandedQuestionId, setExpandedQuestionId] = useState(null);
+  // Which language the review panel / practice view shows for bilingual questions: en | gu | both.
+  const [bilingualView, setBilingualView] = useState("en");
   const [marksPaperId, setMarksPaperId] = useState(null);
   const [responseSheetPaperId, setResponseSheetPaperId] = useState("");
   const [responseSheetPreview, setResponseSheetPreview] = useState(null);
@@ -532,6 +579,13 @@ function App() {
       });
       (q.optionImageSources || []).forEach((source) => {
         if (source && !/^https?:\/\//i.test(source))
+          refs.set(`${q.paperId}::${normalizePath(source)}`, {
+            path: normalizePath(source),
+            paperId: q.paperId,
+          });
+      });
+      gujaratiImagePaths(q).forEach((source) => {
+        if (!/^https?:\/\//i.test(source))
           refs.set(`${q.paperId}::${normalizePath(source)}`, {
             path: normalizePath(source),
             paperId: q.paperId,
@@ -915,6 +969,20 @@ function App() {
         const exportedQuestion = {
           ...question,
           notes: exportedNote,
+          // copy the Gujarati arrays so rewriting image paths never mutates the live question
+          ...(question.question_guj_images
+            ? { question_guj_images: [...question.question_guj_images] }
+            : {}),
+          ...(question.options_guj_text
+            ? { options_guj_text: [...question.options_guj_text] }
+            : {}),
+          ...(question.option_guj_image_sources
+            ? {
+                option_guj_image_sources: [
+                  ...question.option_guj_image_sources,
+                ],
+              }
+            : {}),
         };
 
         const paperFolder = safeFolderName(question.paperId);
@@ -938,6 +1006,22 @@ function App() {
           })),
           ...(question.optionImageSources || []).map((value, index) => ({
             field: "optionImageSources",
+            index,
+            value,
+          })),
+          { field: "question_guj_image", value: question.question_guj_image },
+          ...(question.question_guj_images || []).map((value, index) => ({
+            field: "question_guj_images",
+            index,
+            value,
+          })),
+          ...(question.options_guj_text || []).map((value, index) => ({
+            field: "options_guj_text",
+            index,
+            value: isImagePath(value) ? value : null,
+          })),
+          ...(question.option_guj_image_sources || []).map((value, index) => ({
+            field: "option_guj_image_sources",
             index,
             value,
           })),
@@ -986,6 +1070,8 @@ function App() {
 
           if (imageRef.field === "questionImage") {
             exportedQuestion.questionImage = exportedPath;
+          } else if (imageRef.field === "question_guj_image") {
+            exportedQuestion.question_guj_image = exportedPath;
           } else if (imageRef.field === "options") {
             exportedQuestion.options[imageRef.index] = exportedPath;
           } else {
@@ -2419,6 +2505,119 @@ function App() {
     return <img className={className} src={src} alt={alt} />;
   }
 
+  // ---- Bilingual rendering ------------------------------------------------------------------------
+  function languageView(q) {
+    const view = isBilingual(q) ? bilingualView : "en";
+    return { showEn: view !== "gu", showGu: view !== "en" };
+  }
+
+  function renderBilingualToggle(q) {
+    if (!isBilingual(q)) return null;
+    return (
+      <div
+        className="bilingual-toggle"
+        role="group"
+        aria-label="Question language"
+      >
+        {BILINGUAL_MODES.map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            className={`bilingual-toggle-button${bilingualView === value ? " active" : ""}`}
+            aria-pressed={bilingualView === value}
+            onClick={() => setBilingualView(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    );
+  }
+
+  // Gujarati question: the snapshot image is the faithful rendering; extracted text is shown beside it only while reviewing.
+  function renderGujaratiStem(q, { review = false } = {}) {
+    const text =
+      typeof q.question_guj_text === "string" ? q.question_guj_text.trim() : "";
+    const mainImage = q.question_guj_image || null;
+    const figures = !q.source?.hasGujQuestionSnapshot
+      ? (q.question_guj_images || []).filter((path) => path !== mainImage)
+      : [];
+    const textClass = review ? "question-detail-stem" : "question-text";
+    return (
+      <>
+        {mainImage && (
+          <div className="source-image-wrap">
+            {renderImage(
+              mainImage,
+              `Question ${getDisplayQuestionNumber(q)} (Gujarati)`,
+              "question-image",
+              q.paperId,
+            )}
+          </div>
+        )}
+        {figures.map((path, imageIndex) => (
+          <div
+            className="source-image-wrap"
+            key={`${q.id}-guj-figure-${imageIndex}`}
+          >
+            {renderImage(
+              path,
+              `Question ${getDisplayQuestionNumber(q)} figure ${imageIndex + 1} (Gujarati)`,
+              "question-image",
+              q.paperId,
+            )}
+          </div>
+        ))}
+        {text && (!mainImage || review) && (
+          <div
+            className={`${textClass}${mainImage ? " guj-extracted-text" : ""}`}
+            lang="gu"
+          >
+            {mainImage && (
+              <small className="guj-extracted-label">Extracted text</small>
+            )}
+            {text}
+          </div>
+        )}
+        {!text && !mainImage && (
+          <div className={textClass}>
+            Gujarati question text is not available in the source.
+          </div>
+        )}
+      </>
+    );
+  }
+
+  function renderGujaratiOption(q, optionIndex, { review = false } = {}) {
+    const value = q.options_guj_text?.[optionIndex] || "";
+    const source = q.option_guj_image_sources?.[optionIndex] || null;
+    if (isImagePath(value)) {
+      return renderImage(
+        value,
+        `Option ${LABELS[optionIndex]} (Gujarati)`,
+        "option-image",
+        q.paperId,
+      );
+    }
+    return (
+      <>
+        {source &&
+          renderImage(
+            source,
+            `Option ${LABELS[optionIndex]} (Gujarati)`,
+            "option-image",
+            q.paperId,
+          )}
+        {value && (!source || review) && (
+          <span lang="gu" className={source ? "guj-extracted-text" : undefined}>
+            {value}
+          </span>
+        )}
+        {!value && !source && <em>Gujarati option unavailable</em>}
+      </>
+    );
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -2833,59 +3032,77 @@ function App() {
                       <span className="tag-warning">Key unverified</span>
                     )}
                   </div>
-                  {current.comprehension && (
-                    <div className="question-passage">
-                      <strong>Passage</strong>
-                      <div>{current.comprehension}</div>
-                      {(current.comprehensionImages || []).map(
-                        (path, imageIndex) =>
-                          renderImage(
-                            path,
-                            `Passage figure ${imageIndex + 1}`,
+                  {renderBilingualToggle(current)}
+                  {languageView(current).showEn && (
+                    <>
+                      {languageView(current).showGu && (
+                        <div className="bilingual-lang-badge">English</div>
+                      )}
+                      {current.comprehension && (
+                        <div className="question-passage">
+                          <strong>Passage</strong>
+                          <div>{current.comprehension}</div>
+                          {(current.comprehensionImages || []).map(
+                            (path, imageIndex) =>
+                              renderImage(
+                                path,
+                                `Passage figure ${imageIndex + 1}`,
+                                "question-image",
+                                current.paperId,
+                              ),
+                          )}
+                        </div>
+                      )}
+                      {current.question && (
+                        <div className="question-text">{current.question}</div>
+                      )}
+                      {!current.question &&
+                        !current.questionImage &&
+                        !(current.comprehensionImages || []).length && (
+                          <div className="question-text">
+                            Question text missing — review the source.
+                          </div>
+                        )}
+                      {current.questionImage && (
+                        <div className="source-image-wrap">
+                          {renderImage(
+                            current.questionImage,
+                            `Question ${getDisplayQuestionNumber(current)}`,
                             "question-image",
                             current.paperId,
-                          ),
+                          )}
+                        </div>
                       )}
-                    </div>
+                      {(!current.source?.hasQuestionSnapshot
+                        ? (current.questionImages || []).filter(
+                            (path) => path !== current.questionImage,
+                          )
+                        : []
+                      ).map((path, imageIndex) => (
+                        <div
+                          className="source-image-wrap"
+                          key={`${current.id}-figure-${imageIndex}`}
+                        >
+                          {renderImage(
+                            path,
+                            `Question ${getDisplayQuestionNumber(current)} figure ${imageIndex + 1}`,
+                            "question-image",
+                            current.paperId,
+                          )}
+                        </div>
+                      ))}
+                    </>
                   )}
-                  {current.question && (
-                    <div className="question-text">{current.question}</div>
-                  )}
-                  {!current.question &&
-                    !current.questionImage &&
-                    !(current.comprehensionImages || []).length && (
-                      <div className="question-text">
-                        Question text missing — review the source.
-                      </div>
-                    )}
-                  {current.questionImage && (
-                    <div className="source-image-wrap">
-                      {renderImage(
-                        current.questionImage,
-                        `Question ${getDisplayQuestionNumber(current)}`,
-                        "question-image",
-                        current.paperId,
+                  {languageView(current).showGu && (
+                    <>
+                      {languageView(current).showEn && (
+                        <div className="bilingual-lang-badge" lang="gu">
+                          ગુજરાતી
+                        </div>
                       )}
-                    </div>
+                      {renderGujaratiStem(current)}
+                    </>
                   )}
-                  {(!current.source?.hasQuestionSnapshot
-                    ? (current.questionImages || []).filter(
-                        (path) => path !== current.questionImage,
-                      )
-                    : []
-                  ).map((path, imageIndex) => (
-                    <div
-                      className="source-image-wrap"
-                      key={`${current.id}-figure-${imageIndex}`}
-                    >
-                      {renderImage(
-                        path,
-                        `Question ${getDisplayQuestionNumber(current)} figure ${imageIndex + 1}`,
-                        "question-image",
-                        current.paperId,
-                      )}
-                    </div>
-                  ))}
                   {current.reviewReasons?.length > 0 && (
                     <div className="alert">
                       <AlertTriangle size={16} />
@@ -2910,27 +3127,40 @@ function App() {
                           disabled={checked}
                         >
                           <span className="option-label">{LABELS[i]}</span>
-                          {imageOption ? (
-                            renderImage(
-                              option,
-                              `Option ${LABELS[i]}`,
-                              "option-image",
-                              current.paperId,
-                            )
-                          ) : (
-                            <span>
-                              {option || (
-                                <em>Option text missing — review required</em>
-                              )}
-                              {current.optionImageSources?.[i] &&
-                                renderImage(
-                                  current.optionImageSources[i],
-                                  `Option ${LABELS[i]} image`,
-                                  "option-image",
-                                  current.paperId,
+                          <span className="option-languages">
+                            {languageView(current).showEn && (
+                              <span className="option-language">
+                                {imageOption ? (
+                                  renderImage(
+                                    option,
+                                    `Option ${LABELS[i]}`,
+                                    "option-image",
+                                    current.paperId,
+                                  )
+                                ) : (
+                                  <span>
+                                    {option || (
+                                      <em>
+                                        Option text missing — review required
+                                      </em>
+                                    )}
+                                    {current.optionImageSources?.[i] &&
+                                      renderImage(
+                                        current.optionImageSources[i],
+                                        `Option ${LABELS[i]} image`,
+                                        "option-image",
+                                        current.paperId,
+                                      )}
+                                  </span>
                                 )}
-                            </span>
-                          )}
+                              </span>
+                            )}
+                            {languageView(current).showGu && (
+                              <span className="option-language" lang="gu">
+                                {renderGujaratiOption(current, i)}
+                              </span>
+                            )}
+                          </span>
                         </button>
                       );
                     })}
@@ -4596,96 +4826,155 @@ function App() {
                                       <X size={16} />
                                     </button>
                                   </div>
-                                  {q.questionHtml ? (
-                                    <div
-                                      className="question-detail-stem question-detail-rich-html"
-                                      dangerouslySetInnerHTML={{
-                                        __html: sanitizeQuestionHtml(
-                                          q.questionHtml,
-                                        ),
-                                      }}
-                                    />
-                                  ) : q.question ? (
-                                    <div className="question-detail-stem">
-                                      {q.question}
-                                    </div>
-                                  ) : !q.questionImage &&
-                                    !(q.comprehensionImages || []).length ? (
-                                    <div className="question-detail-stem">
-                                      Question text is not available in the
-                                      source.
-                                    </div>
-                                  ) : null}
-                                  {q.comprehension && (
-                                    <div className="question-passage">
-                                      <strong>Passage</strong>
-                                      <div>{q.comprehension}</div>
-                                      {(q.comprehensionImages || []).map(
-                                        (path, imageIndex) =>
-                                          renderImage(
-                                            path,
-                                            `Passage figure ${imageIndex + 1}`,
-                                            "question-image",
-                                            q.paperId,
-                                          ),
+                                  {renderBilingualToggle(q)}
+                                  {languageView(q).showEn && (
+                                    <>
+                                      {languageView(q).showGu && (
+                                        <div className="bilingual-lang-badge">
+                                          English
+                                        </div>
                                       )}
-                                    </div>
+                                      {q.questionHtml ? (
+                                        <div
+                                          className="question-detail-stem question-detail-rich-html"
+                                          dangerouslySetInnerHTML={{
+                                            __html: sanitizeQuestionHtml(
+                                              q.questionHtml,
+                                            ),
+                                          }}
+                                        />
+                                      ) : q.question ? (
+                                        <div className="question-detail-stem">
+                                          {q.question}
+                                        </div>
+                                      ) : !q.questionImage &&
+                                        !(q.comprehensionImages || [])
+                                          .length ? (
+                                        <div className="question-detail-stem">
+                                          Question text is not available in the
+                                          source.
+                                        </div>
+                                      ) : null}
+                                      {q.comprehension && (
+                                        <div className="question-passage">
+                                          <strong>Passage</strong>
+                                          <div>{q.comprehension}</div>
+                                          {(q.comprehensionImages || []).map(
+                                            (path, imageIndex) =>
+                                              renderImage(
+                                                path,
+                                                `Passage figure ${imageIndex + 1}`,
+                                                "question-image",
+                                                q.paperId,
+                                              ),
+                                          )}
+                                        </div>
+                                      )}
+                                      {q.questionImage &&
+                                        renderImage(
+                                          q.questionImage,
+                                          `Question ${getDisplayQuestionNumber(q)}`,
+                                          "question-image",
+                                          q.paperId,
+                                        )}
+                                      {(!q.source?.hasQuestionSnapshot
+                                        ? (q.questionImages || []).filter(
+                                            (path) => path !== q.questionImage,
+                                          )
+                                        : []
+                                      ).map((path, imageIndex) =>
+                                        renderImage(
+                                          path,
+                                          `Question ${getDisplayQuestionNumber(q)} figure ${imageIndex + 1}`,
+                                          "question-image",
+                                          q.paperId,
+                                        ),
+                                      )}
+                                      <div className="question-detail-options">
+                                        {(q.options || []).map(
+                                          (option, optionIndex) => {
+                                            const optionImage =
+                                              isImagePath(option);
+                                            const extraImage =
+                                              q.optionImageSources?.[
+                                                optionIndex
+                                              ];
+                                            return (
+                                              <div
+                                                className="question-detail-option"
+                                                key={`${q.id}-detail-${optionIndex}`}
+                                              >
+                                                <span className="option-label">
+                                                  {LABELS[optionIndex]}
+                                                </span>
+                                                <div>
+                                                  {optionImage ? (
+                                                    renderImage(
+                                                      option,
+                                                      `Option ${LABELS[optionIndex]}`,
+                                                      "option-image",
+                                                      q.paperId,
+                                                    )
+                                                  ) : (
+                                                    <span>
+                                                      {option ||
+                                                        "Option unavailable"}
+                                                    </span>
+                                                  )}
+                                                  {extraImage &&
+                                                    renderImage(
+                                                      extraImage,
+                                                      `Option ${LABELS[optionIndex]} image`,
+                                                      "option-image",
+                                                      q.paperId,
+                                                    )}
+                                                </div>
+                                                {q.correctAnswerIndex ===
+                                                  optionIndex && (
+                                                  <span className="detail-answer-tag">
+                                                    KEY
+                                                  </span>
+                                                )}
+                                                {q.source
+                                                  ?.originalChosenOptionIndex ===
+                                                  optionIndex && (
+                                                  <span className="detail-choice-tag">
+                                                    SEL
+                                                  </span>
+                                                )}
+                                              </div>
+                                            );
+                                          },
+                                        )}
+                                      </div>
+                                    </>
                                   )}
-                                  {q.questionImage &&
-                                    renderImage(
-                                      q.questionImage,
-                                      `Question ${getDisplayQuestionNumber(q)}`,
-                                      "question-image",
-                                      q.paperId,
-                                    )}
-                                  {(!q.source?.hasQuestionSnapshot
-                                    ? (q.questionImages || []).filter(
-                                        (path) => path !== q.questionImage,
-                                      )
-                                    : []
-                                  ).map((path, imageIndex) =>
-                                    renderImage(
-                                      path,
-                                      `Question ${getDisplayQuestionNumber(q)} figure ${imageIndex + 1}`,
-                                      "question-image",
-                                      q.paperId,
-                                    ),
-                                  )}
-                                  <div className="question-detail-options">
-                                    {(q.options || []).map(
-                                      (option, optionIndex) => {
-                                        const optionImage = isImagePath(option);
-                                        const extraImage =
-                                          q.optionImageSources?.[optionIndex];
-                                        return (
+                                  {languageView(q).showGu && (
+                                    <div className="question-detail-gu">
+                                      {languageView(q).showEn && (
+                                        <div
+                                          className="bilingual-lang-badge"
+                                          lang="gu"
+                                        >
+                                          ગુજરાતી
+                                        </div>
+                                      )}
+                                      {renderGujaratiStem(q, { review: true })}
+                                      <div className="question-detail-options">
+                                        {LABELS.map((label, optionIndex) => (
                                           <div
                                             className="question-detail-option"
-                                            key={`${q.id}-detail-${optionIndex}`}
+                                            key={`${q.id}-detail-gu-${optionIndex}`}
                                           >
                                             <span className="option-label">
-                                              {LABELS[optionIndex]}
+                                              {label}
                                             </span>
                                             <div>
-                                              {optionImage ? (
-                                                renderImage(
-                                                  option,
-                                                  `Option ${LABELS[optionIndex]}`,
-                                                  "option-image",
-                                                  q.paperId,
-                                                )
-                                              ) : (
-                                                <span>
-                                                  {option ||
-                                                    "Option unavailable"}
-                                                </span>
+                                              {renderGujaratiOption(
+                                                q,
+                                                optionIndex,
+                                                { review: true },
                                               )}
-                                              {extraImage &&
-                                                renderImage(
-                                                  extraImage,
-                                                  `Option ${LABELS[optionIndex]} image`,
-                                                  "option-image",
-                                                  q.paperId,
-                                                )}
                                             </div>
                                             {q.correctAnswerIndex ===
                                               optionIndex && (
@@ -4693,18 +4982,11 @@ function App() {
                                                 KEY
                                               </span>
                                             )}
-                                            {q.source
-                                              ?.originalChosenOptionIndex ===
-                                              optionIndex && (
-                                              <span className="detail-choice-tag">
-                                                SEL
-                                              </span>
-                                            )}
                                           </div>
-                                        );
-                                      },
-                                    )}
-                                  </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
                                   <div className="question-detail-meta">
                                     <span>
                                       <b>Subject:</b>{" "}
@@ -4712,6 +4994,14 @@ function App() {
                                     </span>
                                     <span>
                                       <b>Topic:</b> {q.topic || "Not provided"}
+                                    </span>
+                                    <span>
+                                      <b>Language:</b>{" "}
+                                      {isBilingual(q)
+                                        ? "English + Gujarati"
+                                        : q.questionLang === "gu"
+                                          ? "Gujarati"
+                                          : "English"}
                                     </span>
                                     <span>
                                       <b>Response status:</b>{" "}
@@ -4783,6 +5073,33 @@ function App() {
                                           ),
                                         detail: `${q.options?.filter((option) => String(option || "").trim()).length || 0}/4 available`,
                                       },
+                                      ...(isBilingual(q)
+                                        ? [
+                                            {
+                                              label: "Gujarati version",
+                                              passed:
+                                                Boolean(
+                                                  (
+                                                    q.question_guj_text || ""
+                                                  ).trim() ||
+                                                  q.question_guj_image,
+                                                ) &&
+                                                LABELS.every(
+                                                  (_, i) =>
+                                                    (
+                                                      q.options_guj_text?.[i] ||
+                                                      ""
+                                                    ).trim() ||
+                                                    q
+                                                      .option_guj_image_sources?.[
+                                                      i
+                                                    ],
+                                                ),
+                                              detail:
+                                                "Gujarati question and all four options",
+                                            },
+                                          ]
+                                        : []),
                                       {
                                         label: "Answer key",
                                         passed:
@@ -4825,7 +5142,7 @@ function App() {
                                       failedChecks.length > 0 && (
                                         <div className="validation-diagnostics">
                                           <strong className="validation-diagnostics-title">
-                                            Question validation diagnostics
+                                            Question validation diagnostics{" "}
                                             <span className="validation-failure-count">
                                               {failedChecks.length} issue
                                               {failedChecks.length !== 1

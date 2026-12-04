@@ -14,6 +14,26 @@ import { saveExamAttempt } from "./db.js";
 const ACTIVE_EXAM_KEY = "pypa-active-exam-v1";
 const LETTERS = ["A", "B", "C", "D"];
 
+function hasGujaratiVersion(question) {
+  return Boolean(
+    question?.hasGujarati ||
+    (typeof question?.question_guj_text === "string" &&
+      question.question_guj_text.trim()) ||
+    question?.question_guj_image ||
+    question?.question_guj_images?.length ||
+    question?.options_guj_text?.some(Boolean) ||
+    question?.option_guj_image_sources?.some(Boolean),
+  );
+}
+function languagesForQuestion(question) {
+  if (!question) return [];
+  if (question.questionLang === "gu") return ["gu"];
+  return ["en", ...(hasGujaratiVersion(question) ? ["gu"] : [])];
+}
+function languageLabel(language) {
+  return language === "gu" ? "ગુજરાતી" : "English";
+}
+
 function asMinutes(value) {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : "";
@@ -293,6 +313,13 @@ export default function ExamExperience({
   const [sections, setSections] = useState(() =>
     makeSections(paperQuestions, savedSettings.sections),
   );
+  const paperLanguages = useMemo(() => {
+    const available = new Set(paperQuestions.flatMap(languagesForQuestion));
+    return ["en", "gu"].filter((language) => available.has(language));
+  }, [paperQuestions]);
+  const [defaultLanguage, setDefaultLanguage] = useState(
+    savedSettings.defaultLanguage || "en",
+  );
   const [exam, setExam] = useState(null);
   const [now, setNow] = useState(Date.now());
   const [confirmSubmit, setConfirmSubmit] = useState(false);
@@ -324,6 +351,15 @@ export default function ExamExperience({
             ? savedExam.currentQuestionId
             : restoredQuestions[0].id,
           answers: { ...(savedExam.answers || {}) },
+          languageByQuestion: {
+            ...(savedExam.languageByQuestion ||
+              savedExam.config?.languageByQuestion ||
+              {}),
+          },
+          config: {
+            ...(savedExam.config || {}),
+            defaultLanguage: savedExam.config?.defaultLanguage || "en",
+          },
         };
         // Do not count time while the app was closed or the exam was suspended.
         const restoredActiveId = restored.currentQuestionId;
@@ -537,7 +573,18 @@ export default function ExamExperience({
       answers,
       sections: reviewSections,
       currentQuestionId: reviewQuestions[0].id,
+      languageByQuestion: {
+        ...(reviewAttempt.languageByQuestion ||
+          reviewAttempt.config?.languageByQuestion ||
+          {}),
+      },
       config: {
+        defaultLanguage: reviewAttempt.config?.defaultLanguage || "en",
+        languageByQuestion: {
+          ...(reviewAttempt.languageByQuestion ||
+            reviewAttempt.config?.languageByQuestion ||
+            {}),
+        },
         sectionNavigation: "free",
         sectionalTiming: false,
         positiveMarks: Number(reviewAttempt.positiveMarks) || 0,
@@ -560,6 +607,11 @@ export default function ExamExperience({
     setPositive(savedSettings.positiveMarks ?? 1);
     setNegative(savedSettings.negativeMarks ?? 0.25);
     setSections(makeSections(paperQuestions, savedSettings.sections));
+    setDefaultLanguage(
+      paperLanguages.includes(savedSettings.defaultLanguage)
+        ? savedSettings.defaultLanguage
+        : paperLanguages[0] || "en",
+    );
     setSaveDefaults(false);
     setSetupError("");
   }, [paperId]); // intentionally reset setup when paper changes
@@ -717,6 +769,16 @@ export default function ExamExperience({
   const reviewMode = exam?.status === "review";
   const currentQuestion =
     exam?.questions.find((q) => q.id === exam.currentQuestionId) || null;
+  const currentQuestionLanguages = languagesForQuestion(currentQuestion);
+  const currentLanguage =
+    (currentQuestion &&
+    currentQuestionLanguages.includes(
+      exam?.languageByQuestion?.[currentQuestion.id],
+    )
+      ? exam.languageByQuestion[currentQuestion.id]
+      : currentQuestionLanguages.includes(exam?.config?.defaultLanguage)
+        ? exam.config.defaultLanguage
+        : currentQuestionLanguages[0]) || "en";
   const currentQuestionIndex = exam
     ? exam.questions.findIndex((q) => q.id === exam.currentQuestionId)
     : -1;
@@ -942,6 +1004,7 @@ export default function ExamExperience({
             : overallMinutes || null,
           positiveMarks,
           negativeMarks,
+          defaultLanguage,
           sections: sections.map(({ name, durationMinutes }) => ({
             name,
             durationMinutes: durationMinutes || null,
@@ -997,11 +1060,36 @@ export default function ExamExperience({
       ),
       sections: configuredSections,
       currentQuestionId: first.id,
+      languageByQuestion: Object.fromEntries(
+        paperQuestions.map((question) => {
+          const available = languagesForQuestion(question);
+          return [
+            question.id,
+            available.includes(defaultLanguage)
+              ? defaultLanguage
+              : available[0] || "en",
+          ];
+        }),
+      ),
       config: {
         sectionNavigation: hasAllSectionTimes ? "timed" : navigation,
         sectionalTiming: hasAllSectionTimes,
         positiveMarks,
         negativeMarks,
+        defaultLanguage: paperLanguages.includes(defaultLanguage)
+          ? defaultLanguage
+          : paperLanguages[0] || "en",
+        languageByQuestion: Object.fromEntries(
+          paperQuestions.map((question) => {
+            const available = languagesForQuestion(question);
+            return [
+              question.id,
+              available.includes(defaultLanguage)
+                ? defaultLanguage
+                : available[0] || "en",
+            ];
+          }),
+        ),
         overallDurationSeconds: hasAllSectionTimes
           ? sectionalTotalSeconds
           : overallMinutes
@@ -1094,6 +1182,29 @@ export default function ExamExperience({
       };
     });
   }
+  function changeQuestionLanguage(language) {
+    if (!currentQuestion || !currentQuestionLanguages.includes(language))
+      return;
+    setExam((previous) =>
+      previous
+        ? {
+            ...previous,
+            languageByQuestion: {
+              ...(previous.languageByQuestion || {}),
+              [currentQuestion.id]: language,
+            },
+            config: {
+              ...previous.config,
+              languageByQuestion: {
+                ...(previous.config?.languageByQuestion || {}),
+                [currentQuestion.id]: language,
+              },
+            },
+          }
+        : previous,
+    );
+  }
+
   function updateAnswer(answerIndex) {
     if (
       !currentQuestion ||
@@ -1215,6 +1326,113 @@ export default function ExamExperience({
     };
   }, [exam]);
 
+  function renderCurrentQuestion() {
+    if (!currentQuestion) return null;
+    const question = currentQuestion;
+    if (currentLanguage !== "gu" || question.questionLang === "gu") {
+      return question.questionHtml ? (
+        renderQuestionHtmlWithImages(question.questionHtml, question, imageUrls)
+      ) : (
+        <>
+          <p>{question.question}</p>
+          {renderQuestionHtmlWithImages("", question, imageUrls)}
+        </>
+      );
+    }
+    const mainImage = question.question_guj_image;
+    const extraImages = (question.question_images || []).filter(
+      (path) => path && path !== mainImage,
+    );
+    const gujaratiText =
+      typeof question.question_guj_text === "string"
+        ? question.question_guj_text.trim()
+        : "";
+    const resolveImage = (path) => {
+      if (!path) return null;
+      if (/^https?:\/\//i.test(path)) return path;
+      const normalized = String(path)
+        .replace(/\\/g, "/")
+        .replace(/^\.\/+/, "")
+        .replace(/^\/+/, "");
+      return imageUrls[`${question.paperId}::${normalized}`] || null;
+    };
+    return (
+      <>
+        {gujaratiText ||
+          ((!mainImage || !resolveImage(mainImage)) && (
+            <p lang="gu">{gujaratiText}</p>
+          ))}
+        {mainImage && resolveImage(mainImage) && (
+          <img
+            className="exam-question-image"
+            src={resolveImage(mainImage)}
+            alt="Gujarati question"
+          />
+        )}
+        {extraImages.map((path, index) =>
+          resolveImage(path) ? (
+            <img
+              key={`${question.id}-guj-image-${index}`}
+              className="exam-question-image"
+              src={resolveImage(path)}
+              alt={`Gujarati question illustration ${index + 1}`}
+            />
+          ) : null,
+        )}
+        {!resolveImage(mainImage) &&
+          !gujaratiText &&
+          !extraImages.some(resolveImage) && (
+            <p className="exam-language-unavailable">
+              Gujarati question text is not available for this question.
+            </p>
+          )}
+      </>
+    );
+  }
+
+  function renderCurrentOption(option, index) {
+    if (currentLanguage !== "gu" || currentQuestion?.questionLang === "gu") {
+      return currentQuestion.optionHtml?.[index] ? (
+        <span
+          dangerouslySetInnerHTML={{
+            __html: sanitizeQuestionHtml(currentQuestion.optionHtml[index]),
+          }}
+        />
+      ) : /\.(png|jpe?g|webp|gif|svg|avif|bmp)(?:[?#].*)?$/i.test(option) ? (
+        <img
+          src={imageUrls[`${currentQuestion.paperId}::${option}`] || option}
+          alt={`Option ${LETTERS[index]}`}
+        />
+      ) : (
+        option
+      );
+    }
+    const value = currentQuestion.options_guj_text?.[index] || "";
+    const source = currentQuestion.option_guj_image_sources?.[index] || null;
+    const isImage = /\.(png|jpe?g|webp|gif|svg|avif|bmp)(?:[?#].*)?$/i.test(
+      value,
+    );
+    const path = isImage ? value : source;
+    const imageSrc = path
+      ? /^https?:\/\//i.test(path)
+        ? path
+        : imageUrls[`${currentQuestion.paperId}::${path}`] || null
+      : null;
+    return (
+      <>
+        {imageSrc && (
+          <img src={imageSrc} alt={`Option ${LETTERS[index]} Gujarati`} />
+        )}
+        {!isImage && value && <span lang="gu">{value}</span>}
+        {!value && !source && (
+          <em className="exam-language-unavailable">
+            Gujarati option unavailable
+          </em>
+        )}
+      </>
+    );
+  }
+
   return (
     <div
       className="exam-overlay"
@@ -1264,6 +1482,25 @@ export default function ExamExperience({
                   ))}
                 </select>
               </label>
+              {paperLanguages.length > 1 && (
+                <label>
+                  Default question language
+                  <select
+                    value={defaultLanguage}
+                    onChange={(event) => setDefaultLanguage(event.target.value)}
+                  >
+                    {paperLanguages.map((language) => (
+                      <option key={language} value={language}>
+                        {languageLabel(language)}
+                      </option>
+                    ))}
+                  </select>
+                  <small>
+                    Questions with a translation will open in this language. You
+                    can switch language question-by-question during the exam.
+                  </small>
+                </label>
+              )}
               <label>
                 Section navigation
                 <select
@@ -1549,24 +1786,27 @@ export default function ExamExperience({
                     locked. Your saved answers are retained.
                   </div>
                 )}
-                <div className="exam-question-copy">
-                  {currentQuestion?.questionHtml ? (
-                    renderQuestionHtmlWithImages(
-                      currentQuestion.questionHtml,
-                      currentQuestion,
-                      imageUrls,
-                    )
-                  ) : (
-                    <>
-                      <p>{currentQuestion?.question}</p>
-
-                      {renderQuestionHtmlWithImages(
-                        "",
-                        currentQuestion,
-                        imageUrls,
-                      )}
-                    </>
-                  )}
+                {currentQuestionLanguages.length > 1 && (
+                  <div
+                    className="exam-language-switch"
+                    role="group"
+                    aria-label="Question language"
+                  >
+                    {currentQuestionLanguages.map((language) => (
+                      <button
+                        key={language}
+                        type="button"
+                        className={currentLanguage === language ? "active" : ""}
+                        aria-pressed={currentLanguage === language}
+                        onClick={() => changeQuestionLanguage(language)}
+                      >
+                        {languageLabel(language)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="exam-question-copy" lang={currentLanguage}>
+                  {renderCurrentQuestion()}
                 </div>
                 <div className="exam-options">
                   {(currentQuestion?.options || []).map((option, index) => (
@@ -1581,35 +1821,16 @@ export default function ExamExperience({
                       onClick={() => updateAnswer(index)}
                     >
                       <span>{LETTERS[index]}</span>
-                      <div>
-                        {currentQuestion.optionHtml?.[index] ? (
-                          <span
-                            dangerouslySetInnerHTML={{
-                              __html: sanitizeQuestionHtml(
-                                currentQuestion.optionHtml[index],
-                              ),
-                            }}
-                          />
-                        ) : /\.(png|jpe?g|webp|gif|svg|avif|bmp)(?:[?#].*)?$/i.test(
-                            option,
-                          ) ? (
-                          <img
-                            src={
-                              imageUrls[
-                                `${currentQuestion.paperId}::${option}`
-                              ] || option
-                            }
-                            alt={`Option ${LETTERS[index]}`}
-                          />
-                        ) : (
-                          option
-                        )}
-                        {currentQuestion.optionImageSources?.[index] &&
+                      <div lang={currentLanguage}>
+                        {renderCurrentOption(option, index)}
+                        {(currentLanguage !== "gu" ||
+                          currentQuestion.questionLang === "gu") &&
+                          currentQuestion.optionImageSources?.[index] &&
                           currentQuestion.optionImageSources[index] !==
                             option &&
                           !(
                             currentQuestion.optionHtml?.[index] &&
-                            /<img\b/i.test(currentQuestion.optionHtml[index])
+                            /<img\\b/i.test(currentQuestion.optionHtml[index])
                           ) && (
                             <img
                               src={
