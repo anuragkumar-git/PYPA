@@ -1469,10 +1469,6 @@ footer {
   }
 }
 
-/* Exam simulation */
-.exam-launch-button {
-  margin-top: 12px;
-}
 .exam-overlay {
   position: fixed;
   inset: 0;

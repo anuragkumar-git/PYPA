@@ -2633,6 +2633,20 @@ function App() {
         </div>
         <div className="topbar-actions">
           <button
+            className="button primary full exam-launch-button"
+            onClick={() => setExamOpen(true)}
+            disabled={
+              !bank.some(
+                (q) =>
+                  q.practiceReady &&
+                  !q.visualReviewNeeded &&
+                  Number.isInteger(q.correctAnswerIndex),
+              )
+            }
+          >
+            <Clock3 size={15} /> Exam simulation
+          </button>
+          <button
             className="button analytics-nav-button"
             onClick={() => setAnalyticsOpen((open) => !open)}
           >
@@ -2807,20 +2821,6 @@ function App() {
                 <Shuffle size={16} />
               </button>
             </div>
-            <button
-              className="button primary full exam-launch-button"
-              onClick={() => setExamOpen(true)}
-              disabled={
-                !bank.some(
-                  (q) =>
-                    q.practiceReady &&
-                    !q.visualReviewNeeded &&
-                    Number.isInteger(q.correctAnswerIndex),
-                )
-              }
-            >
-              <Clock3 size={15} /> Exam simulation
-            </button>
             <p className="fineprint">
               Timed exam mode with section controls, question palette and
               deferred scoring.
@@ -2924,7 +2924,15 @@ function App() {
               </div>
             )}
             {/* Target for scrolling directly to the opened question. */}
-            <section className="panel quiz-panel" id="quiz-panel">
+            <section className="panel">
+              <PaperImport
+                onImport={async (paper) => {
+                  await savePaperToIndexedDB(paper);
+                }}
+                onCancel={() => navigate(-1)}
+              />
+            </section>
+            {/* <section className="panel quiz-panel" id="quiz-panel">
               {!current ? (
                 completedSession ? (
                   <div className="completion">
@@ -2989,12 +2997,6 @@ function App() {
                         Start session
                       </button>
                     )}
-                    <PaperImport
-                      onImport={async (paper) => {
-                        await savePaperToIndexedDB(paper);
-                      }}
-                      onCancel={() => navigate(-1)}
-                    />
                   </div>
                 )
               ) : (
@@ -3193,22 +3195,6 @@ function App() {
                       )}
                     </div>
                   )}
-                  {/* <label className="note-label">
-                   Memory trick / explanation note
-                   <textarea
-                     value={noteDraft}
-                     onChange={(e) => {
-                       const value = e.target.value;
-                       setNoteDraft(value);
-                       updateQuestionState(current, (s) => ({
-                         ...s,
-                         note: value,
-                       }));
-                     }}
-                     rows={2}
-                     placeholder="Shortcut, mnemonic, or explanation…"
-                   />
-                 </label> */}
                   <div className="button-row question-controls">
                     <button
                       className="button outline"
@@ -3224,9 +3210,6 @@ function App() {
                       <Bookmark size={16} />
                       {currentState?.marked ? "Unmark" : "Review"}
                     </button>
-                    {/* <button className="button outline" onClick={() => saveNote()}>
-                    <Save size={15} /> Save note
-                  </button> */}
                     {!checked ? (
                       <button
                         className="button primary"
@@ -3244,7 +3227,7 @@ function App() {
                   </div>
                 </>
               )}
-            </section>
+            </section> */}
 
             <section className="panel coverage-panel">
               <div className="section-heading">
@@ -3273,7 +3256,7 @@ function App() {
                       setManualEntryOpen(false);
                     }}
                   >
-                    <Plus size={14} /> Add paper
+                    <Plus size={14} /> Add Paper Mannually
                   </button>
 
                   <button
@@ -3286,7 +3269,7 @@ function App() {
                       setResponseSheetError("");
                     }}
                   >
-                    <Upload size={14} /> Import response sheet
+                    <Upload size={14} /> Import response-sheet url
                   </button>
 
                   <button

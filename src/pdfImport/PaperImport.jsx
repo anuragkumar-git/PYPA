@@ -125,7 +125,7 @@ export default function PaperImport({ onImport, onCancel }) {
     return (
       <div className="pi">
         <div className="pi-actions">
-          {[["response", "Response sheet"], ["answerkey", "Answer key"]].map(([m, label]) => (
+          {[["response", "Response sheet PDF"], ["answerkey", "Answer key PDF"]].map(([m, label]) => (
             <button
               key={m}
               type="button"
