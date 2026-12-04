@@ -135,6 +135,32 @@ export function toPypaQuestionBank(paper, paperId) {
       return clean(option.text) ? optionImagePaths[i] : null;
     });
 
+    // Gujarati printing of the same question (answer keys only). guj.options are already aligned with the main options.
+    const guj = raw.guj ?? null;
+    const gujSnapshotPath = guj ? registerImage(guj.snapshot, `${questionKey}-guj-snapshot`) : null;
+    // The Gujarati printing repeats the same figures / fraction images as the English one: point to the English files
+    // instead of storing a second copy (and instead of referencing files that were never needed). Own images only when
+    // the Gujarati block really has more / different ones.
+    const sameFigures = !guj?.snapshot && questionImagePaths.length > 0 && (guj?.images || []).length === questionImagePaths.length;
+    const gujFigurePaths = sameFigures
+      ? [...questionImagePaths]
+      : (guj?.images || [])
+          .map((image, imageIndex) => registerImage(image, `${questionKey}-guj-figure-${imageIndex + 1}`))
+          .filter(Boolean);
+    const allGujImagePaths = [...new Set([...(gujSnapshotPath ? [gujSnapshotPath] : []), ...gujFigurePaths])];
+    const gujOptionImagePaths = Array.from({ length: 4 }, (_, i) => {
+      const option = guj?.options?.[i];
+      if (!option) return null;
+      if (!option.snapshot && option.image && optionImagePaths[i]) return optionImagePaths[i];   // same picture as the English option
+      return registerImage(option.snapshot || option.image, `${questionKey}-guj-option-${i + 1}`);
+    });
+    const optionsGujText = Array.from({ length: 4 }, (_, i) => {
+      const option = guj?.options?.[i];
+      return option ? clean(option.text) || gujOptionImagePaths[i] || "" : "";
+    });
+    const optionGujImageSources = Array.from({ length: 4 }, (_, i) =>
+      clean(guj?.options?.[i]?.text) ? gujOptionImagePaths[i] : null);
+
     const mappedCorrectIndex = labelToIndex(raw.correct);
     const correctAnswerIndex = mappedCorrectIndex >= 0 && mappedCorrectIndex < sourceOptions.length
       ? mappedCorrectIndex
@@ -164,6 +190,14 @@ export function toPypaQuestionBank(paper, paperId) {
       questionImage,
       questionImages: allQuestionImagePaths,
       questionImageNotRequired: allQuestionImagePaths.length === 0,
+      // Gujarati version (answer-key import). For Gujarati-language questions the main fields hold the Gujarati text too.
+      question_guj_text: clean(guj?.text),
+      question_guj_image: allGujImagePaths[0] || null,
+      question_guj_images: allGujImagePaths,
+      options_guj_text: optionsGujText,
+      option_guj_image_sources: optionGujImageSources,
+      hasGujarati: Boolean(guj),
+      questionLang: raw.lang || null,
       comprehension: clean(passage?.text || raw.passage),
       comprehensionImages: passageImagePaths,
       passageId: raw.passageId || null,
@@ -178,7 +212,7 @@ export function toPypaQuestionBank(paper, paperId) {
       reviewReasons: flags.map((flag) => `PDF importer: ${flag}`),
       notes: "",
       source: {
-        provider: "PDF response-sheet importer",
+        provider: paper.source?.kind === "answer-key" ? "PDF answer-key importer" : "PDF response-sheet importer",
         extractorVersion: paper.source?.extractorVersion || null,
         questionId: raw.sourceId || null,
         sourceQuestionId: raw.sourceId || null,
@@ -191,6 +225,7 @@ export function toPypaQuestionBank(paper, paperId) {
         optionSourceIds: sourceOptions.map((option) => option.sourceId || null),
         importFlags: flags,
         hasQuestionSnapshot: Boolean(raw.snapshot),
+        hasGujQuestionSnapshot: Boolean(raw.guj?.snapshot),
       },
     };
   });
@@ -243,7 +278,7 @@ export function toPypaQuestionBank(paper, paperId) {
     })),
     warnings: paper.warnings || [],
     questionCount: questions.length,
-    importType: "pdf-response-sheet",
+    importType: paper.source?.kind === "answer-key" ? "pdf-answer-key" : "pdf-response-sheet",
   };
 
   return { questions, imageEntries, paperRecord };

@@ -159,3 +159,7 @@
 .pi-passage .pi-text {
   margin-top: 4px;
 }
+
+.pi-guj { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #c9c9c9; }
+.pi-guj > small { display: block; opacity: 0.7; margin-bottom: 4px; }
+.pi-guj-opt { margin: 2px 0; }

@@ -9,6 +9,8 @@
  * located from the text itself and from the rendered ink. Everything runs in the browser.
  */
 import { readTextRuns } from './pdfRuns.js';
+import { createActualTextReader } from './actualText.js';
+import { fixGujaratiVisualOrder, looksVisualOrder } from './gujaratiFix.js';
 import { rasterizePage, releaseRaster, buildInk, inkBBox, rowProfile, bandsOf, isRuleBand, quietestRow, frameColumn, colourCensus, cropToBlob } from './imageCrop.js';
 import {
   splitHiddenText, buildLines, splitSegments, linesToText, parseHeader, factorOutPassages, fixIndicVisualOrder, hasIndic,
@@ -28,7 +30,7 @@ const box = (r, up = 1.15, down = 0.4, padX = 0.7) => {
 const inside = (b, x, y) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1;
 const median = (a) => { const s = [...a].sort((p, q) => p - q); return s.length ? s[Math.floor(s.length / 2)] : null; };
 
-async function toBytes(src) {
+export async function toBytes(src) {
   if (typeof src === 'string') return new Uint8Array(await (await fetch(src)).arrayBuffer());
   if (src instanceof Uint8Array) return src;
   if (src instanceof ArrayBuffer) return new Uint8Array(src);
@@ -36,10 +38,14 @@ async function toBytes(src) {
 }
 
 /** Read one page into content lines, labels, info boxes… (no pixels needed yet). */
-async function readPage(page, lib, pageNo) {
+async function readPage(page, lib, pageNo, readActual) {
   const vp = page.getViewport({ scale: 1 });
   const pageW = vp.width, pageH = vp.height;
-  const raw = (await readTextRuns(page, lib)).filter((r) => !r.rotated);
+  // PDFium keeps the exact logical text of every Indic cluster in /ActualText (pdf.js drops it): use it when present
+  const actual = readActual ? await readActual(page.ref) : null;
+  const allRuns = await readTextRuns(page, lib, { actual });
+  const actualTextUsed = allRuns.actualTextUsed ?? 0;
+  const raw = allRuns.filter((r) => !r.rotated);
   const { visible, sections: whiteBars } = splitHiddenText(raw);
 
   // 1. browser header/footer and the "Question ID … Chosen Option" boxes are not content
@@ -84,18 +90,20 @@ async function readPage(page, lib, pageNo) {
     if (s && s.x < pageW * 0.3 && Q_LABEL.test(s.text.trim())) qLabels.push({ ...s, num: +s.text.trim().match(Q_LABEL)[1], line: l });
   }
   qLabels.sort((a, b) => a.y - b.y);
-  return { pageNo, pageW, pageH, runs, allRuns: raw, lines: content, sections, qLabels, infoGroups: groups, hard, headerLines: lines.filter((l) => !chromeLines.includes(l)) };
+  return { pageNo, pageW, pageH, actualTextUsed, runs, allRuns: raw, lines: content, sections, qLabels, infoGroups: groups, hard, headerLines: lines.filter((l) => !chromeLines.includes(l)) };
 }
 
 export async function extractPaper(source, opts = {}) {
   const { scale = 3, onProgress, signal, fileName = source?.name ?? null } = opts;
   const lib = opts.pdfjsLib ?? (await import('pdfjs-dist'));
-  const doc = await lib.getDocument({ data: await toBytes(source) }).promise;
+  const bytes = await toBytes(source);
+  const doc = await lib.getDocument({ data: bytes.slice() }).promise;      // pdf.js may detach the buffer it is given
+  const readActual = opts.useActualText === false ? null : createActualTextReader(bytes);
   let producer = '';
   try { producer = (await doc.getMetadata())?.info?.Producer ?? ''; } catch { /* optional */ }
-  const indicVisual = opts.indicVisualOrder ?? /skia/i.test(producer);
-  const snapshots = opts.snapshots ?? 'auto';        // 'auto' = for Indic scripts, 'always', 'never'
+  const snapshots = opts.snapshots ?? 'auto';        // 'auto' = Indic text that has no /ActualText, 'always', 'never'
 
+  let pagesActual = 0;
   const raw = [];
   const sectionBars = [];
   const warnings = [];
@@ -108,7 +116,7 @@ export async function extractPaper(source, opts = {}) {
     if (signal?.aborted) throw new DOMException('Import cancelled', 'AbortError');
     onProgress?.({ page: pageNo, pages: doc.numPages, questions: raw.length });
     const page = await doc.getPage(pageNo);
-    const P = await readPage(page, lib, pageNo);
+    const P = await readPage(page, lib, pageNo, readActual);
     P.sections.forEach((s) => sectionBars.push({ page: pageNo, y: s.y, name: s.name }));
 
     // an info box at the very top of the page belongs to the last question of the previous page (box split by a page break)
@@ -123,6 +131,9 @@ export async function extractPaper(source, opts = {}) {
     if (P.qLabels.length && !header) header = headerAcc;
     if (!P.qLabels.length) { page.cleanup(); continue; }
 
+    pagesActual += P.actualTextUsed;
+    const trusted = P.actualTextUsed > 0;      // text came from /ActualText: exact, no picture needed
+    const wantSnap = (indic) => snapshots === 'always' || (snapshots === 'auto' && !trusted && indic);
     const R = await rasterizePage(page, scale);
     // soft masks: every piece of text + the tick/cross icon cells
     const soft = P.allRuns.map((r) => box(r, 1.15, 0.4));
@@ -288,7 +299,7 @@ export async function extractPaper(source, opts = {}) {
         const textGreen = rowRuns.some((r) => isGreen(r.color)), textRed = rowRuns.some((r) => isRed(r.color));
         const iconGreen = icon.green >= 50 && icon.green > icon.red, iconRed = icon.red >= 50;
         let snapshot = null;
-        if (snapshots === 'always' || (snapshots === 'auto' && hasIndic(text))) {
+        if (wantSnap(hasIndic(text))) {
           const bs = rowRuns.map((r) => box(r, 1.0, 0.35));
           const labRun = rowRuns.find((r) => Math.abs(r.y - lab.y) < 2 && r.x >= lab.x - 1 && OPT_LABEL.test(r.text));
           const white = [{ x0: lab.x - 25, x1: lab.x - 0.6, y0: lab.y - 9, y1: lab.y + 2.2 }];          // tick / cross icon
@@ -305,7 +316,7 @@ export async function extractPaper(source, opts = {}) {
       }
 
       let qSnapshot = null;
-      if (snapshots === 'always' || (snapshots === 'auto' && qSegs.some((s) => hasIndic(s.text)))) {
+      if (wantSnap(qSegs.some((s) => hasIndic(s.text)))) {
         const bs = qRuns.map((r) => box(r, 1.0, 0.3));
         if (bs.length) qSnapshot = await cropToBlob(R, { x0: Math.min(...bs.map((x) => x.x0)), y0: Math.min(...bs.map((x) => x.y0), qInk?.y0 ?? 1e9), x1: Math.max(...bs.map((x) => x.x1), qInk?.x1 ?? 0), y1: Math.max(...bs.map((x) => x.y1), qInk?.y1 ?? 0) }, { pad: 1, clip: qRegion });
       }
@@ -325,7 +336,11 @@ export async function extractPaper(source, opts = {}) {
   const passageLimit = Math.max(...raw.flatMap((r) => buildLines((r.passageLines ?? []).flatMap((l) => l.segs.flatMap((sg) => sg.runs))).filter((l) => !l.isTable).map((l) => l.x2)), 0);
   sectionBars.sort((a, b) => a.page - b.page || a.y - b.y);
   const meta = parseHeader(header ?? []);
-  const fix = (t) => (indicVisual ? fixIndicVisualOrder(t) : t);
+  // text read from /ActualText is already logical; otherwise repair glyph-order text (Skia / older PDFs)
+  const fromActualText = raw.length > 0 && pagesActual > 0;
+  const rawSample = raw.flatMap((r) => [...(r.qLines || []).map((l) => l.text), ...r.options.map((o) => o.text)]).join('\n');
+  const indicVisual = opts.indicVisualOrder ?? (!fromActualText && (/skia/i.test(producer) || looksVisualOrder(rawSample)));
+  const fix = (t) => (indicVisual ? fixGujaratiVisualOrder(t) : t);
 
   // shared passages (comprehension sets): identical passage → one entry, referenced by passageId
   const passages = [];

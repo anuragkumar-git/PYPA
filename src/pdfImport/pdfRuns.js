@@ -35,11 +35,19 @@ function parseColor(args) {
  * @returns {Promise<Array<{text:string,x:number,y:number,x2:number,fs:number,color:number[],
  *           chars:string[],adv:number[]}>>}
  */
-export async function readTextRuns(page, lib) {
+export async function readTextRuns(page, lib, opts = {}) {
   const { OPS } = lib;
   const vp = page.getViewport({ scale: 1 });
   const ol = await page.getOperatorList();
   const { fnArray, argsArray } = ol;
+
+  // Optional /ActualText spans (see actualText.js): one entry per text-showing operator. Only trusted when the number of
+  // operators matches what pdf.js saw, so a mismatch can never shift the text of one operator onto another.
+  const SHOW_OPS = new Set([OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText]);
+  const showCount = fnArray.reduce((n, f) => n + (SHOW_OPS.has(f) ? 1 : 0), 0);
+  const actual = opts.actual && opts.actual.length === showCount ? opts.actual : null;
+  let showIndex = 0, actualUsed = 0;
+  const spanRun = new Map();
 
   let ctm = IDENT.slice();
   let fill = [0, 0, 0];
@@ -82,14 +90,31 @@ export async function readTextRuns(page, lib) {
     const end = mul(mul(mul([1, 0, 0, 1, dx, 0], tm), ctm), vp.transform);
     // text drawn at an angle (diagonal watermarks such as the candidate id) is never content
     const rotated = Math.abs(start[1]) > 0.05 * Math.abs(start[0] || 1e-9) || Math.abs(start[2]) > 0.05 * Math.abs(start[3] || 1e-9);
-    runs.push({
+    const run = {
       text: chars.join(''),
       rotated,
       x: start[4], y: start[5], x2: end[4],
       fs: Math.abs(fontSize) * unit,
       color: fill.slice(),
       chars, adv,
-    });
+    };
+    const act = actual ? actual[showIndex] : null;
+    showIndex++;
+    const evenly = (r) => { r.adv = r.chars.map(() => Math.abs(r.x2 - r.x) / Math.max(1, r.chars.length)); };
+    if (act) {
+      actualUsed++;
+      const owner = spanRun.get(act.span);
+      if (owner) {                           // another glyph group of the same cluster: widen the run that carries the text
+        owner.x = Math.min(owner.x, run.x); owner.x2 = Math.max(owner.x2, run.x2); evenly(owner);
+      } else {                               // first glyphs of the cluster: the logical text from the file replaces the glyph text
+        run.text = act.text.replace(/\u00A0/g, ' ');
+        run.chars = run.text.split('');
+        evenly(run);
+        run.fromActualText = true;
+        spanRun.set(act.span, run);
+        runs.push(run);
+      }
+    } else runs.push(run);
     tm = mul([1, 0, 0, 1, dx, 0], tm);
   };
 
@@ -120,7 +145,9 @@ export async function readTextRuns(page, lib) {
       default: break;
     }
   }
-  return splitLabelRuns(runs.filter((r) => r.text.length));
+  const out = splitLabelRuns(runs.filter((r) => r.text.length));
+  out.actualTextUsed = actualUsed;            // how many operators were replaced by /ActualText (0 = plain glyph text)
+  return out;
 }
 
 /**

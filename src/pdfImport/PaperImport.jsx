@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./pdfWorker.js";
 import { extractPaper } from "./extractPaper.js";
+import { extractAnswerKey } from "./extractAnswerKey.js";
 import "./PaperImport.css";
 
 function Pic({ img, alt }) {
@@ -25,6 +26,7 @@ function Pic({ img, alt }) {
  * `paper` has the shape documented in README (images are Blobs).
  */
 export default function PaperImport({ onImport, onCancel }) {
+  const [mode, setMode] = useState("response"); // response | answerkey
   const [phase, setPhase] = useState("idle"); // idle | working | review | saving | error
   const [progress, setProgress] = useState(null);
   const [paper, setPaper] = useState(null);
@@ -47,13 +49,16 @@ export default function PaperImport({ onImport, onCancel }) {
     setError("");
     setProgress({ page: 0, pages: 0, questions: 0 });
     try {
-      const p = await extractPaper(file, {
+      const run = mode === "answerkey" ? extractAnswerKey : extractPaper;
+      const p = await run(file, {
         onProgress: setProgress,
         signal: abort.current.signal,
       });
       if (!p.questions.length)
         throw new Error(
-          "No questions were found. Is this a response-sheet style PDF?",
+          mode === "answerkey"
+            ? "No questions were found. Is this an answer-key (Question Paper Preview) PDF?"
+            : "No questions were found. Is this a response-sheet style PDF?",
         );
       setPaper(p);
       setPhase("review");
@@ -109,6 +114,7 @@ export default function PaperImport({ onImport, onCancel }) {
             q.images.length ||
             q.options.some((o) => o.image || o.snapshot),
         ).length,
+        gujarati: paper.questions.filter((q) => q.guj).length,
         flagged: paper.questions.filter((q) => q.flags.length).length,
         attempted: paper.questions.filter((q) => q.candidateChoice).length,
       },
@@ -118,6 +124,18 @@ export default function PaperImport({ onImport, onCancel }) {
   if (phase === "idle" || phase === "error") {
     return (
       <div className="pi">
+        <div className="pi-actions">
+          {[["response", "Response sheet"], ["answerkey", "Answer key"]].map(([m, label]) => (
+            <button
+              key={m}
+              type="button"
+              className={`pi-btn${mode === m ? " primary" : ""}`}
+              onClick={() => setMode(m)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <div
           className={`pi-drop${over ? " over" : ""}`}
           onClick={() => input.current?.click()}
@@ -132,7 +150,9 @@ export default function PaperImport({ onImport, onCancel }) {
             start(e.dataTransfer.files?.[0]);
           }}
         >
-          Drop a previous-year paper PDF here, or click to choose
+          {mode === "answerkey"
+            ? "Drop an answer-key PDF here, or click to choose"
+            : "Drop a previous-year paper PDF here, or click to choose"}
           <small>
             Processed entirely in your browser — nothing is uploaded.
           </small>
@@ -203,6 +223,9 @@ export default function PaperImport({ onImport, onCancel }) {
           {stats.answered} answers found
         </span>
         <span className="pi-chip">{stats.withImages} with images</span>
+        {stats.gujarati > 0 && (
+          <span className="pi-chip">{stats.gujarati} with Gujarati</span>
+        )}
         {stats.attempted > 0 && (
           <span className="pi-chip">
             {stats.attempted} attempted on the sheet
@@ -323,6 +346,25 @@ export default function PaperImport({ onImport, onCancel }) {
                     </span>
                   </button>
                 ))}
+                {q.guj && (
+                  <div className="pi-guj">
+                    <small>ગુજરાતી</small>
+                    {q.guj.snapshot ? (
+                      <Pic img={q.guj.snapshot} alt={`Question ${q.number} (Gujarati)`} />
+                    ) : (
+                      q.guj.text && <p className="pi-text">{q.guj.text}</p>
+                    )}
+                    {q.guj.images.map((im, i) => (
+                      <Pic key={i} img={im} alt={`Question ${q.number} figure (Gujarati)`} />
+                    ))}
+                    {q.guj.options.map((o, i) => (
+                      <div key={i} className="pi-guj-opt">
+                        <b>{String.fromCharCode(65 + i)}.</b>{" "}
+                        {o.snapshot ? <Pic img={o.snapshot} alt={`Option ${i + 1} (Gujarati)`} /> : <span>{o.text}</span>}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {q.flags.length > 0 && (
                   <div className="pi-flag">⚠ {q.flags.join(", ")}</div>
                 )}
