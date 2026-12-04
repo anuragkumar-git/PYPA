@@ -286,6 +286,13 @@ export default function ExamExperience({
     [questions],
   );
   const [paperId, setPaperId] = useState(paperIds[0] || "");
+  const paperNameById = useMemo(
+    () =>
+      Object.fromEntries(
+        papers.map((p) => [p.id, p.paperFile || p.id]),
+      ),
+    [papers],
+  );
   const selectedPaper = papers.find((p) => p.id === paperId) || {};
   const paperQuestions = useMemo(
     () =>
@@ -1447,7 +1454,7 @@ export default function ExamExperience({
               <span className="exam-eyebrow">
                 {exam?.status === "review" ? "REVIEW MODE : " : "EXAM : "}
               </span>
-              {exam ? exam.paperId : "Configure your exam"}
+              {exam ? (paperNameById[exam.paperId] || exam.paperId) : "Configure your exam"}
             </h2>
           </div>
           <button
@@ -1477,7 +1484,7 @@ export default function ExamExperience({
                 >
                   {paperIds.map((id) => (
                     <option key={id} value={id}>
-                      {id}
+                      {paperNameById[id] || id}
                     </option>
                   ))}
                 </select>
