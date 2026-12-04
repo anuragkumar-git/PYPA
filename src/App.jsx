@@ -481,9 +481,9 @@ function App() {
   // Master subject/topic list stored in IndexedDB.
   const [categoryRecords, setCategoryRecords] = useState([]);
 
-  // Add-paper workflow.
-  const [manualPaperOpen, setManualPaperOpen] = useState(false);
-  const [responseSheetOpen, setResponseSheetOpen] = useState(false);
+  // Unified add-paper dialog workflow.
+  const [addPaperOpen, setAddPaperOpen] = useState(false);
+  const [manualPaperError, setManualPaperError] = useState("");
   const [responseSheetFile, setResponseSheetFile] = useState(null);
   const [responseSheetHtml, setResponseSheetHtml] = useState("");
   const [responseSheetUrl, setResponseSheetUrl] = useState("");
@@ -1380,7 +1380,7 @@ function App() {
       createManualQuestionDraft(getNextManualQuestionNumber(bank, paperId)),
     );
 
-    setManualPaperOpen(false);
+    setAddPaperOpen(false);
     setManualEntryOpen(true);
 
     // Avoid having the edit form and add form open at the same time.
@@ -1630,7 +1630,7 @@ function App() {
       setDbMessage(
         `Imported ${importQuestions.length} question(s) into "${paperId}" with ${importedImageCount} embedded image(s). ${reviewCount ? `${reviewCount} question(s) need review.` : "All questions are practice-ready."}`,
       );
-      setResponseSheetOpen(false);
+      setAddPaperOpen(false);
       setResponseSheetFile(null);
       setResponseSheetHtml("");
       setResponseSheetUrl("");
@@ -1654,13 +1654,13 @@ function App() {
       .replace(/^-+|-+$/g, ""); // Removes leading or trailing hyphens;
 
     if (!paperId) {
-      setDbMessage("Enter a paper ID.");
+      setManualPaperError("Enter a paper ID.");
       return;
     }
 
     // Restrict IDs so generated question IDs and image paths remain predictable.
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(paperId)) {
-      setDbMessage(
+      setManualPaperError(
         "Paper ID must be 1–80 characters, start with a letter or number, and contain only letters, numbers, hyphens, or underscores.",
       );
       return;
@@ -1671,11 +1671,12 @@ function App() {
     );
 
     if (duplicate) {
-      setDbMessage(`Paper "${paperId}" already exists.`);
+      setManualPaperError(`Paper "${paperId}" already exists.`);
       return;
     }
 
     setDbBusy(true);
+    setManualPaperError("");
     setDbMessage("");
 
     try {
@@ -1706,7 +1707,8 @@ function App() {
         createManualQuestionDraft(getNextManualQuestionNumber(bank, paperId)),
       );
 
-      setManualPaperOpen(false);
+      setAddPaperOpen(false);
+      setAnalyticsOpen(false);
       setManualEntryOpen(true);
       // Scroll to the first question form after the paper is created.
       requestAnimationFrame(() => {
@@ -1720,10 +1722,34 @@ function App() {
         `Paper "${paperId}" created. You can now add its questions.`,
       );
     } catch (error) {
-      setDbMessage(error.message || "Could not create the paper.");
+      setManualPaperError(error.message || "Could not create the paper.");
     } finally {
       setDbBusy(false);
     }
+  }
+
+  function openAddPaperDialog() {
+    setPaperForm({
+      id: "",
+      date: "",
+      shift: "",
+      paperFile: "",
+    });
+    setManualPaperError("");
+    setResponseSheetError("");
+    setAddPaperOpen(true);
+  }
+
+  function closeAddPaperDialog() {
+    setAddPaperOpen(false);
+    setResponseSheetFile(null);
+    setResponseSheetHtml("");
+    setResponseSheetUrl("");
+    setResponseSheetSourceLabel("");
+    setResponseSheetPreview(null);
+    setResponseSheetPaperId("");
+    setResponseSheetError("");
+    setManualPaperError("");
   }
 
   // Add a new subject through the category manager.
@@ -2633,6 +2659,14 @@ function App() {
         </div>
         <div className="topbar-actions">
           <button
+            type="button"
+            className="button add-paper-nav-button"
+            onClick={openAddPaperDialog}
+            disabled={dbBusy}
+          >
+            <Plus size={15} /> Add paper
+          </button>
+          <button
             className="button primary full exam-launch-button"
             onClick={() => setExamOpen(true)}
             disabled={
@@ -2924,14 +2958,6 @@ function App() {
               </div>
             )}
             {/* Target for scrolling directly to the opened question. */}
-            <section className="panel">
-              <PaperImport
-                onImport={async (paper) => {
-                  await savePaperToIndexedDB(paper);
-                }}
-                onCancel={() => navigate(-1)}
-              />
-            </section>
             {/* <section className="panel quiz-panel" id="quiz-panel">
               {!current ? (
                 completedSession ? (
@@ -3242,37 +3268,6 @@ function App() {
 
                 <div className="coverage-actions">
                   <button
-                    className="button primary"
-                    disabled={dbBusy}
-                    onClick={() => {
-                      setPaperForm({
-                        id: "",
-                        date: "",
-                        shift: "",
-                        paperFile: "",
-                      });
-                      setManualPaperOpen((open) => !open);
-                      setResponseSheetOpen(false);
-                      setManualEntryOpen(false);
-                    }}
-                  >
-                    <Plus size={14} /> Add Paper Mannually
-                  </button>
-
-                  <button
-                    className="button outline"
-                    disabled={dbBusy}
-                    onClick={() => {
-                      setResponseSheetOpen((open) => !open);
-                      setManualPaperOpen(false);
-                      setManualEntryOpen(false);
-                      setResponseSheetError("");
-                    }}
-                  >
-                    <Upload size={14} /> Import response-sheet url
-                  </button>
-
-                  <button
                     className="button outline"
                     disabled={dbBusy}
                     onClick={() => {
@@ -3302,303 +3297,6 @@ function App() {
                   </button>
                 </div>
               </div>
-              {manualPaperOpen && (
-                <div className="manual-builder">
-                  <div className="manual-builder-heading">
-                    <div>
-                      <h3>Create a new paper</h3>
-                      <p>
-                        Enter the paper details first. You will add its
-                        questions individually after creating it.
-                      </p>
-                    </div>
-
-                    <button
-                      className="icon-button"
-                      onClick={() => setManualPaperOpen(false)}
-                      aria-label="Close paper form"
-                    >
-                      <X size={17} />
-                    </button>
-                  </div>
-
-                  <div className="manual-form-grid">
-                    <label>
-                      Paper ID <span className="required-mark">*</span>
-                      <input
-                        type="text"
-                        value={paperForm.id}
-                        onChange={(e) =>
-                          setPaperForm((p) => ({
-                            ...p,
-                            id: e.target.value,
-                          }))
-                        }
-                        placeholder="RRB-JE-2024-S1"
-                        maxLength={80}
-                      />
-                      <small>
-                        Use letters, numbers, hyphens, or underscores.
-                      </small>
-                    </label>
-
-                    <label>
-                      Exam date
-                      <input
-                        type="date"
-                        value={paperForm.date}
-                        onChange={(e) =>
-                          setPaperForm((p) => ({
-                            ...p,
-                            date: e.target.value,
-                          }))
-                        }
-                      />
-                    </label>
-
-                    <label>
-                      Shift
-                      <input
-                        type="text"
-                        value={paperForm.shift}
-                        onChange={(e) =>
-                          setPaperForm((p) => ({
-                            ...p,
-                            shift: e.target.value,
-                          }))
-                        }
-                        placeholder="Shift 1 / 09:00–10:30"
-                      />
-                    </label>
-
-                    <label>
-                      Source PDF filename
-                      <input
-                        type="text"
-                        value={paperForm.paperFile}
-                        onChange={(e) =>
-                          setPaperForm((p) => ({
-                            ...p,
-                            paperFile: e.target.value,
-                          }))
-                        }
-                        placeholder="rrb-je-2024-shift-1.pdf"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="button-row manual-action-row">
-                    <button
-                      className="button primary"
-                      onClick={handleCreateManualPaper}
-                      disabled={dbBusy}
-                    >
-                      <Plus size={15} /> Create paper & add questions
-                    </button>
-
-                    <button
-                      className="button outline"
-                      onClick={() => setManualPaperOpen(false)}
-                      disabled={dbBusy}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {responseSheetOpen && (
-                <div className="manual-builder">
-                  <div className="manual-builder-heading">
-                    <div>
-                      <h3>Import TCS iON / Digialm response sheet</h3>
-                      <p>
-                        Import a saved HTML response sheet or fetch its page
-                        URL. Both inputs use the same TCS iON / Digialm parser.
-                      </p>
-                    </div>
-                    <button
-                      className="icon-button"
-                      onClick={() => {
-                        setResponseSheetOpen(false);
-                        setResponseSheetFile(null);
-                        setResponseSheetHtml("");
-                        setResponseSheetUrl("");
-                        setResponseSheetSourceLabel("");
-                        setResponseSheetPreview(null);
-                        setResponseSheetError("");
-                      }}
-                      aria-label="Close response-sheet importer"
-                    >
-                      <X size={17} />
-                    </button>
-                  </div>
-
-                  <div className="manual-form-grid">
-                    <label>
-                      Paper ID <span className="required-mark">*</span>
-                      <input
-                        type="text"
-                        value={responseSheetPaperId}
-                        onChange={(e) =>
-                          setResponseSheetPaperId(
-                            e.target.value.replace(/\s+/g, "-"),
-                          )
-                        }
-                        placeholder="RRB-JE-2026-10-27-S1"
-                        maxLength={80}
-                      />
-                      <small>
-                        Unique ID used to identify this paper in PYPA.
-                      </small>
-                    </label>
-
-                    <label className="response-url-field">
-                      Response-sheet URL
-                      <input
-                        type="url"
-                        value={responseSheetUrl}
-                        onChange={(e) => setResponseSheetUrl(e.target.value)}
-                        placeholder="https://rrb.digialm.com/..."
-                        disabled={dbBusy}
-                      />
-                      <small>
-                        Paste the full response-sheet page URL. URL fetching
-                        requires the configured Worker endpoint.
-                      </small>
-                      <button
-                        type="button"
-                        className="button outline"
-                        onClick={handleFetchResponseSheetUrl}
-                        disabled={dbBusy || !responseSheetUrl.trim()}
-                      >
-                        <Download size={14} />{" "}
-                        {dbBusy ? "Fetching…" : "Fetch from URL"}
-                      </button>
-                    </label>
-                    <label>
-                      HTML response sheet{" "}
-                      <span className="required-mark">*</span>
-                      <input
-                        type="file"
-                        accept=".html,.htm,text/html"
-                        onChange={handleResponseSheetFileChange}
-                        disabled={dbBusy}
-                      />
-                      <small>
-                        Upload a saved .html or .htm file, or use the URL field
-                        above.
-                      </small>
-                    </label>
-                  </div>
-
-                  {responseSheetError && (
-                    <div className="alert" role="alert">
-                      <AlertTriangle size={16} />
-                      <span>{responseSheetError}</span>
-                    </div>
-                  )}
-
-                  {responseSheetPreview && (
-                    <div className="stats">
-                      <div>
-                        <small>Questions found</small>
-                        <b>{responseSheetPreview.metadata.totalQuestions}</b>
-                      </div>
-                      <div>
-                        <small>Embedded images</small>
-                        <b>{responseSheetPreview.imageEntries.length}</b>
-                      </div>
-                      <div>
-                        <small>Needs review</small>
-                        <b>{responseSheetPreview.questionIssues.length}</b>
-                      </div>
-                    </div>
-                  )}
-
-                  {responseSheetPreview?.metadata && (
-                    <p className="section-subtitle">
-                      <strong>
-                        {responseSheetPreview.metadata.examGroup ||
-                          "Exam group not detected"}
-                      </strong>
-                      {" · "}
-                      {responseSheetPreview.metadata.dateText ||
-                        "Date not detected"}
-                      {" · "}
-                      {responseSheetPreview.metadata.shift ||
-                        "Shift not detected"}
-                      {responseSheetSourceLabel && (
-                        <>
-                          {" "}
-                          Source:{" "}
-                          <span
-                            title={responseSheetSourceLabel}
-                            style={{
-                              display: "inline-block",
-                              maxWidth: "200px",
-                              whiteSpace: "nowrap",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              verticalAlign: "bottom",
-                            }}
-                          >
-                            {responseSheetSourceLabel}
-                          </span>
-                        </>
-                      )}
-                      {responseSheetPreview.questionIssues.length > 0 && (
-                        <>
-                          {" · "}
-                          {responseSheetPreview.questionIssues.length}{" "}
-                          question(s) contain structural issues and will be
-                          flagged for review.
-                        </>
-                      )}
-                    </p>
-                  )}
-
-                  <div className="button-row manual-action-row">
-                    <button
-                      className="button primary"
-                      onClick={handleImportResponseSheet}
-                      disabled={
-                        dbBusy ||
-                        !responseSheetHtml ||
-                        !responseSheetPaperId.trim()
-                      }
-                    >
-                      <Upload size={15} />{" "}
-                      {dbBusy ? "Importing…" : "Import questions"}
-                    </button>
-                    <button
-                      className="button outline"
-                      onClick={() => {
-                        setResponseSheetOpen(false);
-                        setResponseSheetFile(null);
-                        setResponseSheetHtml("");
-                        setResponseSheetUrl("");
-                        setResponseSheetSourceLabel("");
-                        setResponseSheetPreview(null);
-                        setResponseSheetPaperId("");
-                        setResponseSheetError("");
-                      }}
-                      disabled={dbBusy}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                  <p className="fineprint">
-                    The parser supports the common TCS iON / Digialm
-                    response-sheet layout. Embedded images are stored locally;
-                    linked Digialm images remain as full source URLs. Green
-                    official-answer markers are imported as source-key-verified.
-                    URL fetching uses a restricted server-side Worker because
-                    Digialm blocks direct browser requests with CORS.
-                  </p>
-                </div>
-              )}
-
               {categoryManagerOpen && (
                 <div className="category-manager">
                   <div className="manual-builder-heading">
@@ -4200,8 +3898,9 @@ function App() {
               {coveragePaper && (
                 <>
                   <div className="coverage-browser-head">
-                    <h3>{coveragePaper} · Questions</h3>
-
+                    {paperStats.find((p) => p.id === coveragePaper)
+                      ?.paperFile || coveragePaper}{" "}
+                    · Questions
                     <div className="coverage-browser-actions">
                       <button
                         className="button primary"
@@ -5332,6 +5031,66 @@ function App() {
           </section>
         </main>
       )}
+      {addPaperOpen && (
+        <div
+          className="add-paper-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-paper-dialog-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !dbBusy) {
+              closeAddPaperDialog();
+            }
+          }}
+        >
+          <div className="add-paper-dialog">
+            <div className="add-paper-dialog-head">
+              <div>
+                <div className="eyebrow">IMPORT OR CREATE</div>
+                <h2 id="add-paper-dialog-title">Add paper</h2>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={closeAddPaperDialog}
+                disabled={dbBusy}
+                aria-label="Close add paper dialog"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="add-paper-dialog-body">
+              <PaperImport
+                dbBusy={dbBusy}
+                onImport={async (importedPaper) => {
+                  await savePaperToIndexedDB(importedPaper);
+                }}
+                onCancel={closeAddPaperDialog}
+                htmlImport={{
+                  paperId: responseSheetPaperId,
+                  onPaperIdChange: setResponseSheetPaperId,
+                  url: responseSheetUrl,
+                  onUrlChange: setResponseSheetUrl,
+                  onFetchUrl: handleFetchResponseSheetUrl,
+                  onFileChange: handleResponseSheetFileChange,
+                  hasHtml: Boolean(responseSheetHtml),
+                  sourceLabel: responseSheetSourceLabel,
+                  preview: responseSheetPreview,
+                  error: responseSheetError,
+                  onSubmit: handleImportResponseSheet,
+                }}
+                manualPaper={{
+                  form: paperForm,
+                  onFormChange: setPaperForm,
+                  error: manualPaperError,
+                  onSubmit: handleCreateManualPaper,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {examOpen && (
         <ExamExperience
           questions={bank}
