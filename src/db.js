@@ -1,9 +1,9 @@
-// src/db.js
+// src/db.js — the only module that talks to IndexedDB.
 import Dexie from "dexie";
+import { DB_NAME, LEGACY_PROGRESS_KEY } from "./lib/constants.js";
+import { localImageRefs, normalizeImagePath, paperTitle } from "./lib/schema.js";
 
-// CHANGED: database v2 adds persistent extracted image Blobs.
-// Dexie upgrades v1 data in place; existing questions and papers are retained.
-export const db = new Dexie("rrb-je-tracker");
+export const db = new Dexie(DB_NAME);
 
 db.version(1).stores({
   questions: "id, paperId, subject, topic, questionNumber",
@@ -12,20 +12,14 @@ db.version(1).stores({
 db.version(2).stores({
   questions: "id, paperId, subject, topic, questionNumber",
   papers: "id, date",
-  // CHANGED: image path is unique per paper so two ZIPs can both contain image/img1.png.
   images: "[paperId+path], paperId, path",
 });
-// Version 3: persistent subject/topic master list.
-// Existing questions, papers, and images are retained.
 db.version(3).stores({
   questions: "id, paperId, subject, topic, questionNumber",
   papers: "id, date",
   images: "[paperId+path], paperId, path",
   categories: "++id, type, parentId, name",
 });
-// Version 4: persistent submitted exam history and per-question responses.
-// Analytics intentionally resolves question metadata/answer keys from the live
-// question bank; answer rows retain the response and scoring inputs at submission.
 db.version(4).stores({
   questions: "id, paperId, subject, topic, questionNumber",
   papers: "id, date",
@@ -34,214 +28,416 @@ db.version(4).stores({
   testAttempts: "id, type, paperId, startedAt, submittedAt, status",
   testAttemptAnswers: "id, attemptId, questionId, paperId, [attemptId+questionId], isAttempted",
 });
-// Keep subject/topic names consistent across all papers.
-// Topics are scoped to their parent subject.
-async function ensureCategoryRecord(type, name, parentId = "") {
-  const cleanName = String(name || "").trim();
-  const parent = type === "topic" ? String(parentId || "").trim() : "";
+// Version 5 (additive): ordered per-paper reads, paper creation date, and a backfill of the
+// fields the shared question renderer and the paper library rely on. Nothing is removed.
+db.version(5)
+  .stores({
+    questions: "id, paperId, subject, topic, questionNumber, [paperId+questionNumber]",
+    papers: "id, date, createdAt",
+    images: "[paperId+path], paperId, path",
+    categories: "++id, type, parentId, name",
+    testAttempts: "id, type, paperId, startedAt, submittedAt, status",
+    testAttemptAnswers: "id, attemptId, questionId, paperId, [attemptId+questionId], isAttempted",
+  })
+  .upgrade(async (tx) => {
+    const now = new Date().toISOString();
+    await tx
+      .table("papers")
+      .toCollection()
+      .modify((paper) => {
+        if (!paper.createdAt) paper.createdAt = now;
+        if (!paper.title) paper.title = paperTitle(paper);
+      });
+    await tx
+      .table("questions")
+      .toCollection()
+      .modify((q) => {
+        if (!Array.isArray(q.questionImages)) q.questionImages = q.questionImage ? [q.questionImage] : [];
+        if (!Array.isArray(q.optionHtml)) q.optionHtml = ["", "", "", ""];
+        if (!Array.isArray(q.optionImageSources)) q.optionImageSources = [null, null, null, null];
+        if (!Array.isArray(q.comprehensionImages)) q.comprehensionImages = [];
+        if (typeof q.starred !== "boolean") q.starred = false;
+      });
+  });
 
-  if (!cleanName || !["subject", "topic"].includes(type)) return;
-  if (type === "topic" && !parent) return;
+const lower = (value) => String(value ?? "").trim().toLowerCase();
 
-  const records = await db.categories.toArray();
+/* ------------------------------------------------------------------ */
+/* Categories (subjects & topics)                                      */
+/* ------------------------------------------------------------------ */
 
-  const exists = records.some(
-    (item) =>
-      item.type === type &&
-      (item.parentId || "") === parent &&
-      item.name.trim().toLowerCase() === cleanName.toLowerCase(),
-  );
-
-  if (!exists) {
-    await db.categories.add({
-      type,
-      parentId: parent,
-      name: cleanName,
-    });
-  }
-}
-// Add missing subjects/topics in batches.
-// Reads the category table once, even when importing thousands of questions.
-async function ensureQuestionCategories(questions) {
+/**
+ * Make question subject/topic strings match the master list's spelling (case-insensitive) and
+ * create any category that is missing. Mutates the given questions. Runs inside a transaction.
+ */
+async function ensureCategories(questions, extraCategories = []) {
   const existing = await db.categories.toArray();
-
-  const knownKeys = new Set(
-    existing.map(
-      (item) =>
-        `${item.type}::${(item.parentId || "").toLowerCase()}::${item.name
-          .trim()
-          .toLowerCase()}`,
-    ),
-  );
-
+  const subjects = new Map();
+  const topics = new Map();
+  for (const c of existing) {
+    if (c.type === "subject") subjects.set(lower(c.name), c.name);
+    else topics.set(`${lower(c.parentId)}::${lower(c.name)}`, c.name);
+  }
   const additions = [];
-
-  function collect(type, name, parentId = "") {
-    const cleanName = String(name || "").trim();
-    const parent = type === "topic" ? String(parentId || "").trim() : "";
-
-    if (!cleanName || (type === "topic" && !parent)) return;
-
-    const key = `${type}::${parent.toLowerCase()}::${cleanName.toLowerCase()}`;
-
-    if (knownKeys.has(key)) return;
-
-    // Add the key immediately so duplicates within the same import
-    // are also prevented.
-    knownKeys.add(key);
-
-    additions.push({
-      type,
-      parentId: parent,
-      name: cleanName,
-    });
+  const canonSubject = (value) => {
+    const name = String(value ?? "").trim();
+    if (!name) return "";
+    const key = lower(name);
+    if (!subjects.has(key)) {
+      subjects.set(key, name);
+      additions.push({ type: "subject", parentId: "", name });
+    }
+    return subjects.get(key);
+  };
+  const canonTopic = (subject, value) => {
+    const name = String(value ?? "").trim();
+    if (!name || !subject) return name;
+    const key = `${lower(subject)}::${lower(name)}`;
+    if (!topics.has(key)) {
+      topics.set(key, name);
+      additions.push({ type: "topic", parentId: subject, name });
+    }
+    return topics.get(key);
+  };
+  for (const category of extraCategories) {
+    if (category?.type === "subject") canonSubject(category.name);
+    else if (category?.type === "topic") canonTopic(canonSubject(category.parentId), category.name);
   }
-
-  for (const question of questions) {
-    collect("subject", question.subject);
-    collect("topic", question.topic, question.subject);
+  for (const q of questions) {
+    q.subject = canonSubject(q.subject);
+    q.topic = canonTopic(q.subject, q.topic);
   }
-
-  if (additions.length) {
-    await db.categories.bulkAdd(additions);
-  }
+  if (additions.length) await db.categories.bulkAdd(additions);
 }
-// Public helper used by the category manager.
-export async function addCategory(type, name, parentId = "") {
+
+export async function addCategory(type, name, parentName = "") {
   const cleanName = String(name || "").trim();
-  const parent = type === "topic" ? String(parentId || "").trim() : "";
-
-  if (!["subject", "topic"].includes(type)) {
-    throw new Error("Invalid category type.");
-  }
-
-  if (!cleanName) {
-    throw new Error("Enter a category name.");
-  }
-
-  if (type === "topic" && !parent) {
-    throw new Error("Select a subject before adding a topic.");
-  }
+  const parent = type === "topic" ? String(parentName || "").trim() : "";
+  if (!["subject", "topic"].includes(type)) throw new Error("Invalid category type.");
+  if (!cleanName) throw new Error(`Enter a ${type} name.`);
+  if (type === "topic" && !parent) throw new Error("Select a subject before adding a topic.");
 
   return db.transaction("rw", db.categories, async () => {
     const records = await db.categories.toArray();
-
     const existing = records.find(
       (item) =>
         item.type === type &&
-        (item.parentId || "") === parent &&
-        item.name.trim().toLowerCase() === cleanName.toLowerCase(),
+        lower(item.parentId) === lower(parent) &&
+        lower(item.name) === lower(cleanName),
     );
-
-    // A case-insensitive duplicate is reused rather than added again.
-    if (existing) {
-      return { category: existing, created: false };
-    }
-
-    const id = await db.categories.add({
-      type,
-      parentId: parent,
-      name: cleanName,
-    });
-
-    return {
-      category: { id, type, parentId: parent, name: cleanName },
-      created: true,
-    };
+    if (existing) return { category: existing, created: false };
+    const id = await db.categories.add({ type, parentId: parent, name: cleanName });
+    return { category: { id, type, parentId: parent, name: cleanName }, created: true };
   });
+}
+
+export async function renameCategory(id, newName) {
+  const name = String(newName || "").trim();
+  if (!name) throw new Error("Enter a name.");
+  return db.transaction("rw", db.categories, db.questions, async () => {
+    const category = await db.categories.get(id);
+    if (!category) throw new Error("This category no longer exists.");
+    if (category.name === name) return { merged: false, affected: 0 };
+    const all = await db.categories.toArray();
+    const clash = all.find(
+      (c) =>
+        c.id !== category.id &&
+        c.type === category.type &&
+        lower(c.parentId) === lower(category.parentId) &&
+        lower(c.name) === lower(name),
+    );
+    let affected = 0;
+
+    if (category.type === "subject") {
+      const target = clash ? clash.name : name;
+      const children = all.filter((c) => c.type === "topic" && lower(c.parentId) === lower(category.name));
+      for (const child of children) {
+        const duplicate =
+          clash &&
+          all.some(
+            (c) =>
+              c.type === "topic" && lower(c.parentId) === lower(clash.name) && lower(c.name) === lower(child.name),
+          );
+        if (duplicate) await db.categories.delete(child.id);
+        else await db.categories.update(child.id, { parentId: target });
+      }
+      affected = await db.questions
+        .toCollection()
+        .filter((q) => lower(q.subject) === lower(category.name))
+        .modify((q) => {
+          q.subject = target;
+        });
+      if (clash) await db.categories.delete(category.id);
+      else await db.categories.update(category.id, { name });
+    } else {
+      const target = clash ? clash.name : name;
+      affected = await db.questions
+        .toCollection()
+        .filter((q) => lower(q.subject) === lower(category.parentId) && lower(q.topic) === lower(category.name))
+        .modify((q) => {
+          q.topic = target;
+        });
+      if (clash) await db.categories.delete(category.id);
+      else await db.categories.update(category.id, { name });
+    }
+    return { merged: Boolean(clash), affected };
+  });
+}
+
+/**
+ * Delete a subject or topic.
+ * Subject: moveTo (existing subject name) re-homes its questions and topics; otherwise the
+ *          questions become unclassified and its topics are removed.
+ * Topic:   its questions keep their subject and lose the topic.
+ */
+export async function deleteCategory(id, { moveTo = "" } = {}) {
+  return db.transaction("rw", db.categories, db.questions, async () => {
+    const category = await db.categories.get(id);
+    if (!category) return { affected: 0 };
+    const all = await db.categories.toArray();
+    let affected = 0;
+
+    if (category.type === "topic") {
+      affected = await db.questions
+        .toCollection()
+        .filter((q) => lower(q.subject) === lower(category.parentId) && lower(q.topic) === lower(category.name))
+        .modify((q) => {
+          q.topic = "";
+        });
+    } else {
+      const children = all.filter((c) => c.type === "topic" && lower(c.parentId) === lower(category.name));
+      if (moveTo) {
+        const target = all.find((c) => c.type === "subject" && c.id !== id && lower(c.name) === lower(moveTo));
+        if (!target) throw new Error("Choose an existing subject to move the questions to.");
+        for (const child of children) {
+          const duplicate = all.some(
+            (c) => c.type === "topic" && lower(c.parentId) === lower(target.name) && lower(c.name) === lower(child.name),
+          );
+          if (duplicate) await db.categories.delete(child.id);
+          else await db.categories.update(child.id, { parentId: target.name });
+        }
+        affected = await db.questions
+          .toCollection()
+          .filter((q) => lower(q.subject) === lower(category.name))
+          .modify((q) => {
+            q.subject = target.name;
+          });
+      } else {
+        for (const child of children) await db.categories.delete(child.id);
+        affected = await db.questions
+          .toCollection()
+          .filter((q) => lower(q.subject) === lower(category.name))
+          .modify((q) => {
+            q.subject = "";
+            q.topic = "";
+          });
+      }
+    }
+    await db.categories.delete(id);
+    return { affected };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Startup, one-time migrations, bulk reads                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Practice sessions were removed. Carry the only durable parts of that store across:
+ * notes become the question's explanation and "marked for review" becomes a star.
+ */
+async function migrateLegacyProgress() {
+  let raw;
+  try {
+    raw = localStorage.getItem(LEGACY_PROGRESS_KEY);
+  } catch {
+    return { migrated: 0 };
+  }
+  if (!raw) return { migrated: 0 };
+  let progress;
+  try {
+    progress = JSON.parse(raw);
+  } catch {
+    progress = null;
+  }
+  let migrated = 0;
+  if (progress && typeof progress === "object" && !Array.isArray(progress)) {
+    await db.transaction("rw", db.questions, async () => {
+      for (const [questionId, state] of Object.entries(progress)) {
+        const note = typeof state?.note === "string" ? state.note.trim() : "";
+        const marked = state?.marked === true;
+        if (!note && !marked) continue;
+        const q = await db.questions.get(questionId);
+        if (!q) continue;
+        const patch = {};
+        if (note && !(q.notes || "").trim()) patch.notes = note;
+        if (marked && !q.starred) patch.starred = true;
+        if (Object.keys(patch).length) {
+          await db.questions.update(questionId, patch);
+          migrated++;
+        }
+      }
+    });
+  }
+  try {
+    localStorage.removeItem(LEGACY_PROGRESS_KEY);
+  } catch {
+    /* storage unavailable: nothing to clean up */
+  }
+  return { migrated };
 }
 
 export async function initializeDatabase() {
   await db.open();
-
-  const questions = await db.questions.orderBy("paperId").toArray();
-
-  // Populate categories from existing questions.
-  // This also migrates older question banks into the category master list.
-  await db.transaction("rw", db.categories, async () => {
-    await ensureQuestionCategories(questions);
+  const migration = await migrateLegacyProgress();
+  // Older banks were imported before the master list existed; make sure it is populated.
+  await db.transaction("rw", db.categories, db.questions, async () => {
+    const questions = await db.questions.toArray();
+    const before = await db.categories.count();
+    await ensureCategories(questions);
+    const after = await db.categories.count();
+    if (after !== before) {
+      // Casing may have been canonicalised for legacy questions.
+      await db.questions.bulkPut(questions);
+    }
   });
-
-  return questions;
+  return migration;
 }
 
-export async function saveQuestion(question) {
-  await db.questions.put(question);
-  // Keep the subject/topic master list updated when a question is saved or edited.
-  await ensureCategoryRecord("subject", question.subject);
-  await ensureCategoryRecord("topic", question.topic, question.subject);
+export async function loadLibrary() {
+  const [papers, questions, categories, summaries] = await Promise.all([
+    db.papers.toArray(),
+    db.questions.toArray(),
+    db.categories.toArray(),
+    getAttemptSummaries(),
+  ]);
+  return { papers, questions, categories, ...summaries };
+}
 
-  // Keep the paper's question count accurate.
-  // Also supports saving a question if its paper record does not exist yet.
-  const questionCount = await db.questions
-    .where("paperId")
-    .equals(question.paperId)
-    .count();
+/* ------------------------------------------------------------------ */
+/* Papers                                                              */
+/* ------------------------------------------------------------------ */
 
-  const existingPaper = await db.papers.get(question.paperId);
-
-  await db.papers.put({
-    ...(existingPaper || {}),
-    id: question.paperId,
-    date: existingPaper?.date || question.date || "",
-    shift: existingPaper?.shift || question.shift || "",
-    paperFile: existingPaper?.paperFile || question.paperFile || "",
-    questionCount,
+export async function createPaper(record) {
+  const id = String(record?.id || "").trim();
+  if (!id) throw new Error("A paper id is required.");
+  return db.transaction("rw", db.papers, async () => {
+    const all = await db.papers.toCollection().primaryKeys();
+    if (all.some((existing) => lower(existing) === lower(id))) {
+      throw new Error(`A paper with id "${id}" already exists.`);
+    }
+    const paper = {
+      title: "",
+      date: "",
+      shift: "",
+      paperFile: "",
+      ...record,
+      id,
+      questionCount: 0,
+      createdAt: record.createdAt || new Date().toISOString(),
+    };
+    await db.papers.add(paper);
+    return paper;
   });
 }
 
-export async function saveQuestionWithImages(question, imageEntries = []) {
+const EDITABLE_PAPER_FIELDS = ["title", "date", "shift", "paperFile", "examSettings"];
+
+export async function updatePaper(id, patch) {
+  const clean = {};
+  for (const key of EDITABLE_PAPER_FIELDS) if (key in patch) clean[key] = patch[key];
+  if ("title" in clean && !String(clean.title || "").trim()) throw new Error("A paper needs a title.");
+  if ("title" in clean) clean.title = String(clean.title).trim();
+  const updated = await db.papers.update(id, clean);
+  if (!updated) throw new Error("This paper no longer exists.");
+  return db.papers.get(id);
+}
+
+export async function deletePaper(paperId, { deleteAttempts = false } = {}) {
   await db.transaction(
     "rw",
-    db.questions,
-    db.images,
-    db.papers,
-    db.categories,
+    [db.questions, db.papers, db.images, db.testAttempts, db.testAttemptAnswers],
     async () => {
-      await db.questions.put(question);
-      // Ensure the subject and topic exist in the reusable category master list.
-      await ensureQuestionCategories([question]);
+      await db.questions.where("paperId").equals(paperId).delete();
+      await db.images.where("paperId").equals(paperId).delete();
+      await db.papers.delete(paperId);
+      if (deleteAttempts) {
+        await db.testAttemptAnswers.where("paperId").equals(paperId).delete();
+        await db.testAttempts.where("paperId").equals(paperId).delete();
+      }
+    },
+  );
+}
+
+async function refreshPaperCount(paperId) {
+  const questionCount = await db.questions.where("paperId").equals(paperId).count();
+  await db.papers.update(paperId, { questionCount });
+}
+
+/* ------------------------------------------------------------------ */
+/* Questions                                                           */
+/* ------------------------------------------------------------------ */
+
+async function collectGarbageImages(paperId) {
+  const questions = await db.questions.where("paperId").equals(paperId).toArray();
+  const referenced = new Set();
+  for (const q of questions) localImageRefs(q).forEach((path) => referenced.add(path));
+  const stored = await db.images.where("paperId").equals(paperId).toArray();
+  const removed = [];
+  for (const image of stored) {
+    if (!referenced.has(normalizeImagePath(image.path))) {
+      await db.images.delete([paperId, image.path]);
+      removed.push(image.path);
+    }
+  }
+  return removed;
+}
+
+/**
+ * Insert or update a question together with its new image blobs, keep the master category
+ * list and the paper's question count in step, and drop images nothing references any more.
+ */
+export async function saveQuestionWithImages(question, imageEntries = []) {
+  return db.transaction(
+    "rw",
+    [db.questions, db.images, db.papers, db.categories],
+    async () => {
+      if (!(await db.papers.get(question.paperId))) throw new Error("The paper for this question no longer exists.");
+      const clash = await db.questions
+        .where("[paperId+questionNumber]")
+        .equals([question.paperId, question.questionNumber])
+        .first();
+      if (clash && clash.id !== question.id) {
+        throw new Error(`Question number ${question.questionNumber} is already used in this paper.`);
+      }
+      const record = { ...question };
+      await ensureCategories([record]);
+      await db.questions.put(record);
       for (const item of imageEntries) {
         const path = normalizeImagePath(item.path);
         if (!path || !item.blob) continue;
-        await db.images.put({
-          paperId: question.paperId,
-          path,
-          blob: item.blob,
-          updatedAt: new Date().toISOString(),
-        });
+        await db.images.put({ paperId: record.paperId, path, blob: item.blob, updatedAt: new Date().toISOString() });
       }
+      await collectGarbageImages(record.paperId);
+      await refreshPaperCount(record.paperId);
+      return record;
+    },
+  );
+}
 
-      // Remove stored blobs that are no longer referenced by any question in this paper.
-      // If multiple questions share a path, keep the blob until the last reference is removed.
-      const paperQuestions = await db.questions.where("paperId").equals(question.paperId).toArray();
-      const referenced = new Set();
-      for (const item of paperQuestions) {
-        if (item.questionImage) referenced.add(normalizeImagePath(item.questionImage));
-        for (const imagePath of [...(item.questionImages || []), ...(item.comprehensionImages || [])]) {
-          if (imagePath) {
-            referenced.add(normalizeImagePath(imagePath));
-          }
-        }
-        for (const option of item.options || []) {
-          if (typeof option === "string" && /\.(png|jpe?g|webp|gif|svg|avif|bmp)(?:[?#].*)?$/i.test(option)) {
-            referenced.add(normalizeImagePath(option));
-          }
-        }
-        // Keep optional images attached to text-bearing options in the same paper image store.
-        for (const source of item.optionImageSources || []) {
-          if (typeof source === "string" && source && !/^https?:\/\//i.test(source)) {
-            referenced.add(normalizeImagePath(source));
-          }
-        }
-      }
-      const storedImages = await db.images.where("paperId").equals(question.paperId).toArray();
-      for (const stored of storedImages) {
-        if (!referenced.has(normalizeImagePath(stored.path))) {
-          await db.images.delete([question.paperId, stored.path]);
-        }
-      }
-    });
+export async function deleteQuestion(questionId) {
+  return db.transaction("rw", [db.questions, db.images, db.papers], async () => {
+    const q = await db.questions.get(questionId);
+    if (!q) return null;
+    await db.questions.delete(questionId);
+    await collectGarbageImages(q.paperId);
+    await refreshPaperCount(q.paperId);
+    return q;
+  });
+}
+
+export async function setQuestionStarred(questionId, starred) {
+  await db.questions.update(questionId, { starred: Boolean(starred) });
 }
 
 export async function getImageBlob(path, paperId) {
@@ -251,116 +447,122 @@ export async function getImageBlob(path, paperId) {
   return record?.blob || null;
 }
 
-function normalizeImagePath(path) {
-  return String(path || "").replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
+export async function getPaperImages(paperId) {
+  return db.images.where("paperId").equals(paperId).toArray();
 }
 
-export async function importQuestionBank(questions, imageEntries = [], paperMetadata = null) {
-  if (!Array.isArray(questions) || questions.length === 0) {
-    throw new Error("The upload contains no questions.");
-  }
+/* ------------------------------------------------------------------ */
+/* Import (every importer ends here)                                   */
+/* ------------------------------------------------------------------ */
 
-  // All validation should happen in App.jsx before this call. The DB layer repeats
-  // critical uniqueness checks to protect integrity if another caller is added later.
-  const incomingIds = new Set();
-  const incomingQuestionNumbers = new Set();
-  for (const q of questions) {
-    if (!q?.id || !q?.paperId || !Number.isInteger(q.questionNumber)) {
-      throw new Error("Every question needs id, paperId, and integer questionNumber.");
-    }
-    if (incomingIds.has(q.id)) throw new Error(`Duplicate question id "${q.id}".`);
-    incomingIds.add(q.id);
-    const composite = `${q.paperId}\u0000${q.questionNumber}`;
-    if (incomingQuestionNumbers.has(composite)) {
-      throw new Error(`Duplicate questionNumber ${q.questionNumber} in paper "${q.paperId}".`);
-    }
-    incomingQuestionNumbers.add(composite);
-  }
+/**
+ * Atomically add papers, their questions and images (and optionally exam history).
+ * Either everything is written or nothing is.
+ *
+ * imageEntries: { paperId?, path, blob }. Entries without paperId are attached to every
+ * imported paper whose questions reference that path (legacy ZIP layout).
+ * conflict: "skip" leaves an existing paper untouched, "replace" overwrites its questions
+ * and images (exam history is always kept).
+ */
+export async function importPapers({
+  papers,
+  questions,
+  imageEntries = [],
+  categories = [],
+  attempts = [],
+  attemptAnswers = [],
+  conflict = "skip",
+}) {
+  if (!Array.isArray(papers) || !papers.length) throw new Error("There is no paper to import.");
 
-  await db.transaction(
+  return db.transaction(
     "rw",
-    db.questions,
-    db.papers,
-    db.images,
-    db.categories,
+    [db.questions, db.papers, db.images, db.categories, db.testAttempts, db.testAttemptAnswers],
     async () => {
-      const existingQuestions = await db.questions.toArray();
-      const existingIds = new Set(existingQuestions.map(q => q.id));
-      for (const q of questions) {
-        if (existingIds.has(q.id)) throw new Error(`Question id "${q.id}" already exists.`);
+      const existingIds = await db.papers.toCollection().primaryKeys();
+      const existingByLower = new Map(existingIds.map((id) => [lower(id), id]));
+      const imported = [];
+      const skipped = [];
+
+      for (const paper of papers) {
+        const existing = existingByLower.get(lower(paper.id));
+        if (existing && conflict !== "replace") {
+          skipped.push(paper.id);
+          continue;
+        }
+        if (existing) {
+          await db.questions.where("paperId").equals(existing).delete();
+          await db.images.where("paperId").equals(existing).delete();
+          await db.papers.delete(existing);
+        }
+        imported.push(paper);
+      }
+      const importedIds = new Set(imported.map((p) => p.id));
+      const newQuestions = questions.filter((q) => importedIds.has(q.paperId));
+
+      if (newQuestions.length) {
+        const clashes = (await db.questions.bulkGet(newQuestions.map((q) => q.id))).filter(Boolean);
+        if (clashes.length) {
+          throw new Error(`Question id "${clashes[0].id}" already exists in paper "${clashes[0].paperId}".`);
+        }
+        await ensureCategories(newQuestions, categories);
+        await db.questions.bulkAdd(newQuestions);
       }
 
-      const incomingPapers = [...new Set(questions.map(q => q.paperId))];
-      for (const paperId of incomingPapers) {
-        if (await db.papers.get(paperId)) {
-          throw new Error(`Paper "${paperId}" already exists. Delete it before re-importing.`);
+      const now = new Date().toISOString();
+      await db.papers.bulkAdd(
+        imported.map((paper) => ({
+          ...paper,
+          questionCount: newQuestions.filter((q) => q.paperId === paper.id).length,
+          createdAt: paper.createdAt || now,
+        })),
+      );
+
+      let imageCount = 0;
+      for (const entry of imageEntries) {
+        const path = normalizeImagePath(entry.path);
+        if (!path || !entry.blob) continue;
+        const targets = entry.paperId
+          ? importedIds.has(entry.paperId)
+            ? [entry.paperId]
+            : []
+          : [...importedIds].filter((paperId) =>
+              newQuestions.some((q) => q.paperId === paperId && localImageRefs(q).includes(path)),
+            );
+        for (const paperId of targets) {
+          await db.images.put({ paperId, path, blob: entry.blob, updatedAt: now });
+          imageCount++;
         }
-        const currentNumbers = new Set(
-          existingQuestions.filter(q => q.paperId === paperId).map(q => q.questionNumber)
-        );
-        for (const q of questions.filter(item => item.paperId === paperId)) {
-          if (currentNumbers.has(q.questionNumber)) {
-            throw new Error(`Question number ${q.questionNumber} already exists in paper "${paperId}".`);
-          }
+      }
+
+      let attemptCount = 0;
+      const wantedAttempts = attempts.filter((a) => importedIds.has(a.paperId) || existingByLower.has(lower(a.paperId)));
+      if (wantedAttempts.length) {
+        const have = new Set((await db.testAttempts.bulkGet(wantedAttempts.map((a) => a.id))).filter(Boolean).map((a) => a.id));
+        const fresh = wantedAttempts.filter((a) => !have.has(a.id));
+        const freshIds = new Set(fresh.map((a) => a.id));
+        if (fresh.length) {
+          await db.testAttempts.bulkAdd(fresh);
+          const answers = attemptAnswers.filter((a) => freshIds.has(a.attemptId));
+          if (answers.length) await db.testAttemptAnswers.bulkPut(answers);
+          attemptCount = fresh.length;
         }
       }
 
-      // CHANGED: atomic transaction means a failed question/paper/image write rolls back the whole import.
-      await db.questions.bulkAdd(questions);
-      // Imported questions also populate the reusable subject/topic master list.
-      await ensureQuestionCategories(questions);
-      const papers = incomingPapers.map(id => {
-        const qs = questions.filter(q => q.paperId === id);
-        const first = qs[0];
-        const suppliedMetadata = paperMetadata?.id === id ? paperMetadata : {};
-        return {
-          ...suppliedMetadata,
-          id,
-          date: suppliedMetadata.date || first.date || "",
-          shift: suppliedMetadata.shift || first.shift || "",
-          paperFile: suppliedMetadata.paperFile || first.paperFile || "",
-          questionCount: qs.length,
-        };
-      });
-      await db.papers.bulkAdd(papers);
-
-      // Store image bytes, not temporary object URLs. They survive page reloads.
-      for (const item of imageEntries) {
-        const path = normalizeImagePath(item.path);
-        if (!path || !item.blob) continue;
-        // Each archive's image names are scoped to its paper(s), preventing same-name collisions.
-        for (const paperId of incomingPapers) {
-          const isReferencedByPaper = questions.some((q) =>
-            q.paperId === paperId &&
-            (
-              normalizeImagePath(q.questionImage) === path ||
-
-              [...(q.questionImages || []), ...(q.comprehensionImages || [])].some(
-                (imagePath) => normalizeImagePath(imagePath) === path
-              ) ||
-
-              (q.options || []).some(
-                (option) =>
-                  typeof option === "string" &&
-                  /\.(png|jpe?g|webp|gif|svg|avif|bmp)(?:[?#].*)?$/i.test(option) &&
-                  normalizeImagePath(option) === path
-              ) ||
-
-              (q.optionImageSources || []).some(
-                (source) =>
-                  typeof source === "string" &&
-                  !/^https?:\/\//i.test(source) &&
-                  normalizeImagePath(source) === path
-              )
-            )
-          );
-          if (isReferencedByPaper) {
-            await db.images.put({ paperId, path, blob: item.blob, updatedAt: new Date().toISOString() });
-          }
-        }
-      }
-    });
+      return {
+        importedPapers: imported.map((p) => p.id),
+        skippedPapers: skipped,
+        questionCount: newQuestions.length,
+        imageCount,
+        attemptCount,
+      };
+    },
+  );
 }
+
+/* ------------------------------------------------------------------ */
+/* Exam history                                                        */
+/* ------------------------------------------------------------------ */
 
 /**
  * Persist one submitted exam and all its question responses atomically.
@@ -402,7 +604,7 @@ export async function saveExamAttempt(attempt, questions) {
       timeSpentMs: Math.max(0, Math.floor(Number(response.timeSpentMs) || 0)),
       answerChangeCount: Math.max(0, Number(response.answerChangeCount) || 0),
       answerChanges: Array.isArray(response.answerChanges) ? response.answerChanges : [],
-      // Fallback values preserve the submitted result if its question is later deleted.
+      // Fallbacks preserve the submitted result if the question is later deleted or edited.
       correctAtSubmission: attempted ? correctAtSubmission : null,
       marksAwardedAtSubmission,
     };
@@ -410,7 +612,6 @@ export async function saveExamAttempt(attempt, questions) {
 
   const startedAt = Number(attempt.startedAt) || Date.now();
   const submittedAt = Number(attempt.submittedAt) || Date.now();
-
   const record = {
     id: attempt.id,
     type: "exam",
@@ -421,11 +622,11 @@ export async function saveExamAttempt(attempt, questions) {
     submittedAt,
     durationMs: Math.max(0, submittedAt - startedAt),
     totalQuestions: answers.length,
-    attemptedAtSubmission: answers.filter((answer) => answer.isAttempted).length,
-    correctAtSubmission: answers.filter((answer) => answer.correctAtSubmission === true).length,
-    incorrectAtSubmission: answers.filter((answer) => answer.correctAtSubmission === false).length,
-    unansweredAtSubmission: answers.filter((answer) => !answer.isAttempted).length,
-    scoreAtSubmission: answers.reduce((total, answer) => total + answer.marksAwardedAtSubmission, 0),
+    attemptedAtSubmission: answers.filter((a) => a.isAttempted).length,
+    correctAtSubmission: answers.filter((a) => a.correctAtSubmission === true).length,
+    incorrectAtSubmission: answers.filter((a) => a.correctAtSubmission === false).length,
+    unansweredAtSubmission: answers.filter((a) => !a.isAttempted).length,
+    scoreAtSubmission: answers.reduce((total, a) => total + a.marksAwardedAtSubmission, 0),
     positiveMarks: Number(attempt.config?.positiveMarks || 0),
     negativeMarks: Number(attempt.config?.negativeMarks || 0),
     finishReason: attempt.finishReason || "manual",
@@ -452,54 +653,123 @@ export async function saveExamAttempt(attempt, questions) {
   });
 }
 
-export async function getExamAttempts() {
-  return db.testAttempts.orderBy("submittedAt").reverse().toArray();
-}
-
-export async function getExamAttemptAnswers(attemptId) {
-  return db.testAttemptAnswers.where("attemptId").equals(attemptId).toArray();
-}
-
 /**
- * Read exam history with current question-bank records attached.
- * Existing question metadata/answer keys are deliberately live; if a question
- * was deleted, the response remains available with question: null and its
- * submission-time score fallback fields.
+ * Exam history with the current question-bank records attached. Question metadata and answer
+ * keys are deliberately live; if a question was deleted its response survives with
+ * question: null and the submission-time fallback fields.
  */
 export async function getExamAnalyticsData({ paperId } = {}) {
   const attempts = paperId
     ? await db.testAttempts.where("paperId").equals(paperId).toArray()
-    : await db.testAttempts.orderBy("submittedAt").reverse().toArray();
-  if (paperId) attempts.sort((a, b) => b.submittedAt - a.submittedAt);
+    : await db.testAttempts.toArray();
+  attempts.sort((a, b) => b.submittedAt - a.submittedAt);
   if (!attempts.length) return { attempts: [], responses: [] };
 
-  const attemptIds = attempts.map((attempt) => attempt.id);
   const responses = await db.testAttemptAnswers
     .where("attemptId")
-    .anyOf(attemptIds)
+    .anyOf(attempts.map((attempt) => attempt.id))
     .toArray();
   const questionIds = [...new Set(responses.map((response) => response.questionId))];
-  const currentQuestions = await db.questions.bulkGet(questionIds);
-  const questionById = new Map(
-    currentQuestions.filter(Boolean).map((question) => [question.id, question]),
-  );
-
+  const current = await db.questions.bulkGet(questionIds);
+  const byId = new Map(current.filter(Boolean).map((q) => [q.id, q]));
   return {
     attempts,
-    responses: responses.map((response) => ({
-      ...response,
-      question: questionById.get(response.questionId) || null,
-    })),
+    responses: responses.map((response) => ({ ...response, question: byId.get(response.questionId) || null })),
   };
 }
 
-export async function deletePaper(paperId) {
-  // Attempt history is intentionally retained. Analytics can still show the
-  // submitted response and submission-time fallback when its live question is gone.
-  await db.transaction("rw", db.questions, db.papers, db.images, async () => {
-    await db.questions.where("paperId").equals(paperId).delete();
-    await db.papers.delete(paperId);
-    // CHANGED: images are paper-scoped, so deleting a paper cannot delete another paper's same-named image.
-    await db.images.where("paperId").equals(paperId).delete();
+export async function deleteExamAttempt(attemptId) {
+  await db.transaction("rw", db.testAttempts, db.testAttemptAnswers, async () => {
+    await db.testAttemptAnswers.where("attemptId").equals(attemptId).delete();
+    await db.testAttempts.delete(attemptId);
   });
+}
+
+export async function clearExamHistory() {
+  await db.transaction("rw", db.testAttempts, db.testAttemptAnswers, async () => {
+    await db.testAttemptAnswers.clear();
+    await db.testAttempts.clear();
+  });
+}
+
+/** Per-question and per-paper rollups of submitted exams. */
+export async function getAttemptSummaries() {
+  const [attempts, answers] = await Promise.all([db.testAttempts.toArray(), db.testAttemptAnswers.toArray()]);
+  const submittedAt = new Map(attempts.map((a) => [a.id, a.submittedAt]));
+
+  const questionStats = new Map();
+  for (const a of answers) {
+    const stat = questionStats.get(a.questionId) || {
+      attempts: 0, correct: 0, wrong: 0, skipped: 0, timeMs: 0, last: null, lastAt: 0,
+    };
+    stat.attempts++;
+    stat.timeMs += Number(a.timeSpentMs) || 0;
+    const result = !a.isAttempted ? "skipped" : a.correctAtSubmission ? "correct" : "wrong";
+    stat[result === "wrong" ? "wrong" : result]++;
+    const at = submittedAt.get(a.attemptId) || 0;
+    if (at >= stat.lastAt) {
+      stat.last = result;
+      stat.lastAt = at;
+    }
+    questionStats.set(a.questionId, stat);
+  }
+
+  const paperStats = new Map();
+  for (const attempt of attempts) {
+    const max = (Number(attempt.totalQuestions) || 0) * (Number(attempt.positiveMarks) || 0);
+    const score = Number(attempt.scoreAtSubmission) || 0;
+    const stat = paperStats.get(attempt.paperId) || { attempts: 0, best: null, last: null };
+    stat.attempts++;
+    const entry = { score, max, at: attempt.submittedAt };
+    if (!stat.best || (max ? score / max : 0) > (stat.best.max ? stat.best.score / stat.best.max : 0)) stat.best = entry;
+    if (!stat.last || entry.at > stat.last.at) stat.last = entry;
+    paperStats.set(attempt.paperId, stat);
+  }
+  return { questionStats, paperStats };
+}
+
+/* ------------------------------------------------------------------ */
+/* Backup / reset                                                      */
+/* ------------------------------------------------------------------ */
+
+export async function readForExport({ paperIds = null, includeHistory = true } = {}) {
+  const wanted = paperIds ? new Set(paperIds) : null;
+  const [papers, questions, categories] = await Promise.all([
+    db.papers.toArray(),
+    db.questions.toArray(),
+    db.categories.toArray(),
+  ]);
+  const selectedPapers = wanted ? papers.filter((p) => wanted.has(p.id)) : papers;
+  const ids = new Set(selectedPapers.map((p) => p.id));
+  const result = {
+    papers: selectedPapers,
+    questions: questions.filter((q) => ids.has(q.paperId)).sort((a, b) => a.questionNumber - b.questionNumber),
+    categories: categories.map(({ type, parentId, name }) => ({ type, parentId, name })),
+    attempts: [],
+    attemptAnswers: [],
+  };
+  if (includeHistory) {
+    const attempts = (await db.testAttempts.toArray()).filter((a) => ids.has(a.paperId));
+    const attemptIds = new Set(attempts.map((a) => a.id));
+    result.attempts = attempts;
+    result.attemptAnswers = (await db.testAttemptAnswers.toArray()).filter((a) => attemptIds.has(a.attemptId));
+  }
+  return result;
+}
+
+export async function deleteAllData() {
+  await db.transaction(
+    "rw",
+    [db.questions, db.papers, db.images, db.categories, db.testAttempts, db.testAttemptAnswers],
+    async () => {
+      await Promise.all([
+        db.questions.clear(),
+        db.papers.clear(),
+        db.images.clear(),
+        db.categories.clear(),
+        db.testAttempts.clear(),
+        db.testAttemptAnswers.clear(),
+      ]);
+    },
+  );
 }

@@ -1,8 +1,9 @@
 .pi {
-  --pi-line: color-mix(in srgb, currentColor 18%, transparent);
-  --pi-ok: #1f9d55;
-  --pi-warn: #c77700;
-  --pi-bad: #d33;
+  /* Themed from the app's design tokens (src/index.css). */
+  --pi-line: var(--line-strong, color-mix(in srgb, currentColor 18%, transparent));
+  --pi-ok: var(--ok, #1f9d55);
+  --pi-warn: var(--warn, #c77700);
+  --pi-bad: var(--bad, #d33);
   font: inherit;
 }
 .pi * {
@@ -10,8 +11,8 @@
 }
 .pi-drop {
   border: 2px dashed var(--pi-line);
-  border-radius: 12px;
-  padding: 32px 16px;
+  border-radius: 14px;
+  padding: 36px 16px;
   text-align: center;
   cursor: pointer;
 }
@@ -43,6 +44,7 @@
   margin: 12px 0;
 }
 .pi-chip {
+  align-items: center;
   border: 1px solid var(--pi-line);
   border-radius: 99px;
   padding: 3px 10px;
@@ -51,6 +53,10 @@
 .pi-chip.warn {
   border-color: var(--pi-warn);
   color: var(--pi-warn);
+}
+.pi-title-label{
+  font-size: 1.15rem;
+  margin-bottom: 4px;
 }
 .pi-title {
   width: 100%;
@@ -68,8 +74,9 @@
   flex-wrap: wrap;
 }
 .pi-btn {
-  padding: 8px 14px;
-  border-radius: 8px;
+  padding: 9px 16px;
+  min-height: 38px;
+  border-radius: 9px;
   border: 1px solid var(--pi-line);
   background: transparent;
   color: inherit;
@@ -77,9 +84,10 @@
   font: inherit;
 }
 .pi-btn.primary {
-  background: #2563eb;
-  border-color: #2563eb;
-  color: #fff;
+  background: var(--brand, #2563eb);
+  border-color: var(--brand, #2563eb);
+  color: var(--on-brand, #fff);
+  font-weight: 600;
 }
 .pi-btn:disabled {
   opacity: 0.5;
@@ -159,7 +167,6 @@
 .pi-passage .pi-text {
   margin-top: 4px;
 }
-
-.pi-guj { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #c9c9c9; }
+.pi-guj { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--pi-line, #c9c9c9); }
 .pi-guj > small { display: block; opacity: 0.7; margin-bottom: 4px; }
 .pi-guj-opt { margin: 2px 0; }

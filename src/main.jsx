@@ -1,29 +1,25 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import "./index.css";
-import App from "./App.jsx";
 import { registerSW } from "virtual:pwa-register";
+import App from "./App.jsx";
+import { FeedbackProvider } from "./ui/Feedback.jsx";
+import "./index.css";
+import "./pdfImport/PaperImport.css";
 
+// Announce service-worker events to the app; it shows them as toasts instead of blocking dialogs.
 const updateSW = registerSW({
-  immediate: true,
-
   onNeedRefresh() {
-    const shouldUpdate = window.confirm(
-      "A new version of app is available. Update now?",
-    );
-
-    if (shouldUpdate) {
-      updateSW(true);
-    }
+    window.dispatchEvent(new CustomEvent("pypa:update", { detail: { apply: () => updateSW(true) } }));
   },
-
   onOfflineReady() {
-    console.log("App is ready to work offline.");
+    window.dispatchEvent(new CustomEvent("pypa:offline-ready"));
   },
 });
 
 createRoot(document.getElementById("root")).render(
   <StrictMode>
-    <App />
+    <FeedbackProvider>
+      <App />
+    </FeedbackProvider>
   </StrictMode>,
 );

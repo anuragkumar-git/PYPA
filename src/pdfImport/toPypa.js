@@ -5,11 +5,48 @@
  */
 const clean = (value) => String(value ?? "").trim();
 
+const normalizeDate = (value) => {
+  const raw = clean(value);
+  if (!raw) return null;
+
+  // Already YYYY-MM-DD (or YYYY/MM/DD)
+  let match = raw.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (match) {
+    const [, yyyy, mm, dd] = match;
+    const m = Number(mm);
+    const d = Number(dd);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${yyyy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
+    }
+    return null;
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY (Indian exam date format)
+  match = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (match) {
+    const [, dd, mm, yyyy] = match;
+    const m = Number(mm);
+    const d = Number(dd);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${yyyy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
+    }
+    return null;
+  }
+
+  return null;
+};
+
 const labelToIndex = (label) => {
   const value = clean(label).toUpperCase();
   if (/^[A-D]$/.test(value)) return value.charCodeAt(0) - 65;
   if (/^[1-4]$/.test(value)) return Number(value) - 1;
   return -1;
+};
+
+const detectLang = (sample) => {
+  const letters = (String(sample).match(/\p{L}/gu) || []).length;
+  const guj = (String(sample).match(/[\u0A80-\u0AFF]/g) || []).length;
+  return letters && guj / letters >= 0.3 ? "gu" : "en";
 };
 
 const safePathPart = (value) =>
@@ -91,26 +128,6 @@ export function toPypaQuestionBank(paper, paperId) {
     const sourceOptions = hasUniqueStandardLabels
       ? rawOptions.sort((a, b) => labelToIndex(a.label) - labelToIndex(b.label))
       : rawOptions;
-    // const options = Array.from({ length: 4 }, (_, optionIndex) => {
-    //   const option = sourceOptions[optionIndex];
-    //   if (!option) return "";
-    //   const optionImagePath = registerImage(
-    //     option.snapshot || option.image,
-    //     `${questionKey}-option-${optionIndex + 1}`,
-    //   );
-    //   const optionText = clean(option.text);
-    //   // PYPA's legacy model stores image-only options as an image path in options[].
-    //   return optionText || optionImagePath || "";
-    // });
-    // const optionImageSources = Array.from({ length: 4 }, (_, optionIndex) => {
-    //   const option = sourceOptions[optionIndex];
-    //   if (!option) return null;
-    //   return registerImage(
-    //     option.snapshot || option.image,
-    //     `${questionKey}-option-${optionIndex + 1}`,
-    //   );
-    // });
-
     const optionImagePaths = sourceOptions.map((option, optionIndex) =>
       registerImage(
         option.snapshot || option.image,
@@ -134,19 +151,25 @@ export function toPypaQuestionBank(paper, paperId) {
       // Keep this field only for images accompanying option text.
       return clean(option.text) ? optionImagePaths[i] : null;
     });
+    // Formatted option text (bold / underline / sup / sub) when the PDF had any; "" keeps the plain text.
+    const optionHtml = Array.from({ length: 4 }, (_, i) => (clean(sourceOptions[i]?.text) ? clean(sourceOptions[i]?.html) : ""));
 
     // Gujarati printing of the same question (answer keys only). guj.options are already aligned with the main options.
     const guj = raw.guj ?? null;
     const gujSnapshotPath = guj ? registerImage(guj.snapshot, `${questionKey}-guj-snapshot`) : null;
-    // The Gujarati printing repeats the same figures / fraction images as the English one: point to the English files
-    // instead of storing a second copy (and instead of referencing files that were never needed). Own images only when
-    // the Gujarati block really has more / different ones.
-    const sameFigures = !guj?.snapshot && questionImagePaths.length > 0 && (guj?.images || []).length === questionImagePaths.length;
-    const gujFigurePaths = sameFigures
-      ? [...questionImagePaths]
-      : (guj?.images || [])
-          .map((image, imageIndex) => registerImage(image, `${questionKey}-guj-figure-${imageIndex + 1}`))
-          .filter(Boolean);
+    // The Gujarati block is cropped on its own. A figure is replaced by the English file only when it is a pure picture
+    // (equation, diagram: no words inside the crop) and the two blocks have the same number of figures. A crop that
+    // also holds words or table text (the Gujarati labels of a table, a sentence around an inline formula) is
+    // language specific, so the Gujarati block keeps its own crop.
+    const sameCount = !guj?.snapshot && questionImagePaths.length > 0 && (guj?.images || []).length === questionImagePaths.length;
+    const reusesEnglish = (i) =>
+      sameCount && raw.imageHasText?.[i] === false && guj?.imageHasText?.[i] === false;
+    const gujFigurePaths = (guj?.images || [])
+      .map((image, imageIndex) =>
+        reusesEnglish(imageIndex)
+          ? questionImagePaths[imageIndex]
+          : registerImage(image, `${questionKey}-guj-figure-${imageIndex + 1}`))
+      .filter(Boolean);
     const allGujImagePaths = [...new Set([...(gujSnapshotPath ? [gujSnapshotPath] : []), ...gujFigurePaths])];
     const gujOptionImagePaths = Array.from({ length: 4 }, (_, i) => {
       const option = guj?.options?.[i];
@@ -160,6 +183,22 @@ export function toPypaQuestionBank(paper, paperId) {
     });
     const optionGujImageSources = Array.from({ length: 4 }, (_, i) =>
       clean(guj?.options?.[i]?.text) ? gujOptionImagePaths[i] : null);
+    const optionGujHtml = Array.from({ length: 4 }, (_, i) => (clean(guj?.options?.[i]?.text) ? clean(guj.options[i].html) : ""));
+    // a question that is itself Gujarati has no *second* language: only English questions get a Gujarati translation
+    const questionLang = raw.lang === "gu" || detectLang([raw.text, ...rawOptions.map((o) => o?.text)].join(" ")) === "gu" ? "gu" : "en";
+    const translation = guj && questionLang !== "gu" && (clean(guj.text) || allGujImagePaths.length)
+      ? {
+        question: clean(guj.text),
+        // a whole-question snapshot replaces the html (its [[QUESTION_IMAGE_n]] tokens would be shifted by the snapshot)
+        questionHtml: guj.snapshot ? "" : clean(guj.html),
+        questionImages: allGujImagePaths,
+        questionImage: allGujImagePaths[0] || null,
+        options: optionsGujText,
+        optionHtml: optionGujHtml,
+        optionImageSources: optionGujImageSources,
+        hasQuestionSnapshot: Boolean(guj.snapshot),
+      }
+      : null;
 
     const mappedCorrectIndex = labelToIndex(raw.correct);
     const correctAnswerIndex = mappedCorrectIndex >= 0 && mappedCorrectIndex < sourceOptions.length
@@ -174,30 +213,25 @@ export function toPypaQuestionBank(paper, paperId) {
       id: `${paperId}-Q${String(sequenceNumber).padStart(4, "0")}`,
       paperId,
       paperFile: clean(paper.source?.fileName),
-      date: clean(paper.meta?.testDate),
+      date: normalizeDate(paper.meta?.testDate) || clean(paper.meta?.testDate),
       shift: clean(paper.meta?.testTime),
       // PYPA requires a unique paper-local questionNumber. Keep the printed
       // number separately because response sheets can restart numbering per section.
       questionNumber: sequenceNumber,
       sourceQuestionNumber: number,
       question: questionText,
-      questionHtml: "",
+      questionHtml: raw.snapshot ? "" : clean(raw.html),
       subject: section,
       topic: "Mixed topics",
       options,
-      optionHtml: ["", "", "", ""],
+      optionHtml,
       optionImageSources,
       questionImage,
       questionImages: allQuestionImagePaths,
       questionImageNotRequired: allQuestionImagePaths.length === 0,
-      // Gujarati version (answer-key import). For Gujarati-language questions the main fields hold the Gujarati text too.
-      question_guj_text: clean(guj?.text),
-      question_guj_image: allGujImagePaths[0] || null,
-      question_guj_images: allGujImagePaths,
-      options_guj_text: optionsGujText,
-      option_guj_image_sources: optionGujImageSources,
-      hasGujarati: Boolean(guj),
-      questionLang: raw.lang || null,
+      // Language of the printed question, and (answer keys) its Gujarati printing: see lib/language.js
+      lang: questionLang,
+      ...(translation ? { translations: { gu: translation } } : {}),
       comprehension: clean(passage?.text || raw.passage),
       comprehensionImages: passageImagePaths,
       passageId: raw.passageId || null,
@@ -225,7 +259,6 @@ export function toPypaQuestionBank(paper, paperId) {
         optionSourceIds: sourceOptions.map((option) => option.sourceId || null),
         importFlags: flags,
         hasQuestionSnapshot: Boolean(raw.snapshot),
-        hasGujQuestionSnapshot: Boolean(raw.guj?.snapshot),
       },
     };
   });
@@ -261,7 +294,7 @@ export function toPypaQuestionBank(paper, paperId) {
 
   const paperRecord = {
     id: paperId,
-    date: clean(paper.meta?.testDate),
+    date: normalizeDate(paper.meta?.testDate) || clean(paper.meta?.testDate),
     shift: clean(paper.meta?.testTime),
     paperFile: clean(paper.source?.fileName),
     title: clean(paper.title) || clean(paper.source?.fileName) || "Imported PDF paper",
@@ -278,6 +311,8 @@ export function toPypaQuestionBank(paper, paperId) {
     })),
     warnings: paper.warnings || [],
     questionCount: questions.length,
+    languages: [...new Set([...questions.map((q) => q.lang), ...(questions.some((q) => q.translations?.gu) ? ["gu"] : [])])].sort((a, b) => (a === "en" ? -1 : b === "en" ? 1 : 0)),
+    bilingual: questions.some((q) => q.translations?.gu),
     importType: paper.source?.kind === "answer-key" ? "pdf-answer-key" : "pdf-response-sheet",
   };
 

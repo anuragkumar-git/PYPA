@@ -88,27 +88,68 @@ function readObject(text, bytes, xref, num) {
   return end < 0 ? null : { dict, stream: bytes.subarray(start, end) };
 }
 
-async function pageContent(text, bytes, xref, pageNum) {
+/** Decode a stream object (none / Flate only). Returns null for anything else so the caller keeps the plain behaviour. */
+async function decodeStream(o) {
+  if (!o?.stream) return null;
+  const filter = o.dict.match(/\/Filter\s*(\[[^\]]*\]|\/\w+)/)?.[1] ?? '';
+  if (!filter) return o.stream;
+  if (/^\s*\[?\s*\/FlateDecode\s*\]?\s*$/.test(filter) && !/\/DecodeParms/.test(o.dict)) return inflate(o.stream);
+  return null;
+}
+
+/** Value of `/Key` inside a dictionary text: an inline << … >> dictionary, or the dictionary of the object it references. */
+function dictValue(ctx, dictText, key) {
+  const at = dictText.search(new RegExp(`/${key}(?![A-Za-z])`));
+  if (at < 0) return null;
+  const rest = dictText.slice(at + key.length + 1);
+  const lead = rest.match(/^\s*/)[0].length;
+  if (rest.slice(lead, lead + 2) === '<<') {
+    const start = at + key.length + 1 + lead;
+    const end = matchDictEnd(dictText, start);
+    return end < 0 ? null : dictText.slice(start, end);
+  }
+  const ref = rest.match(/^\s*(\d+)\s+\d+\s+R/);
+  if (!ref) return null;
+  return readObject(ctx.text, ctx.bytes, ctx.xref, +ref[1])?.dict ?? null;
+}
+
+/** Name → object number of the form XObjects a resource dictionary offers. */
+function xobjectTable(ctx, resourcesText) {
+  const table = new Map();
+  const xo = resourcesText ? dictValue(ctx, resourcesText, 'XObject') : null;
+  if (xo) for (const m of xo.matchAll(/\/([^\s/<>\[\]()]+)\s+(\d+)\s+\d+\s+R/g)) table.set(m[1], +m[2]);
+  return table;
+}
+
+/** Content stream of a page: its /Contents (stream, array, or indirect array of streams) as one byte string. */
+async function pageContent(ctx, pageNum) {
+  const { text, bytes, xref } = ctx;
   const page = readObject(text, bytes, xref, pageNum);
   if (!page) return null;
   const arr = page.dict.match(/\/Contents\s*\[([^\]]*)\]/);
   const one = page.dict.match(/\/Contents\s+(\d+)\s+\d+\s+R/);
-  const refs = arr ? [...arr[1].matchAll(/(\d+)\s+\d+\s+R/g)].map((m) => +m[1]) : one ? [+one[1]] : [];
+  const direct = arr ? [...arr[1].matchAll(/(\d+)\s+\d+\s+R/g)].map((m) => +m[1]) : one ? [+one[1]] : [];
+  // /Contents may point at an *indirect array* of streams ("290 0 obj [291 0 R 292 0 R]"): follow it
+  const refs = [];
+  const expand = (n, depth = 0) => {
+    const o = readObject(text, bytes, xref, n);
+    if (o && !o.stream && depth < 4 && /^\s*\[/.test(o.dict)) for (const m of o.dict.matchAll(/(\d+)\s+\d+\s+R/g)) expand(+m[1], depth + 1);
+    else refs.push(n);
+  };
+  direct.forEach((n) => expand(n));
   if (!refs.length) return null;
   const parts = [];
   for (const n of refs) {
-    const o = readObject(text, bytes, xref, n);
-    if (!o?.stream) return null;
-    const filter = o.dict.match(/\/Filter\s*(\[[^\]]*\]|\/\w+)/)?.[1] ?? '';
-    if (!filter) parts.push(o.stream);
-    else if (/^\s*\[?\s*\/FlateDecode\s*\]?\s*$/.test(filter) && !/\/DecodeParms/.test(o.dict)) parts.push(await inflate(o.stream));
-    else return null;
-    parts.push(toU8('\n'));
+    const data = await decodeStream(readObject(text, bytes, xref, n));
+    if (!data) return null;
+    parts.push(data, toU8('\n'));
   }
   const total = parts.reduce((a, p) => a + p.length, 0), out = new Uint8Array(total);
   let k = 0;
   for (const p of parts) { out.set(p, k); k += p.length; }
-  return out;
+  // the resources the content draws with (forms are looked up in them)
+  const resources = dictValue(ctx, page.dict, 'Resources');
+  return { content: out, resources };
 }
 
 /* -------------------------------------------- content-stream tokenizer -------------------------------------------- */
@@ -162,14 +203,17 @@ function* tokens(s) {
   }
 }
 
-/** operand parser: arrays and dictionaries become JS values (strings stay as byte strings) */
-function parseContent(s) {
-  const shows = [];
-  const frames = [];                            // marked-content stack: { actual: string|null, id }
-  let spanId = 0;
+/**
+ * Operand parser: arrays and dictionaries become JS values (strings stay as byte strings).
+ * Form XObjects drawn with `Do` are followed in place, because that is the order in which pdf.js emits their text operators
+ * (Chrome puts the real text of some pages — e.g. candidate response sheets — inside forms).
+ */
+async function parseContent(s, resources, ctx, env = { shows: [], frames: [], spanId: 0, depth: 0 }) {
+  const { shows, frames } = env;
   const stack = [[]];                           // operand stacks, one per open array / dict
   const kinds = ['top'];
   const push = (v) => stack[stack.length - 1].push(v);
+  let table = null;
   for (const tok of tokens(s)) {
     switch (tok.t) {
       case 'arr[': stack.push([]); kinds.push('arr'); break;
@@ -193,14 +237,27 @@ function parseContent(s) {
         if (tok.v === 'BDC') {
           const props = ops[1];
           const at = props && typeof props === 'object' && props.ActualText ? props.ActualText.str : undefined;
-          frames.push({ actual: at === undefined ? null : decodeText(at), id: ++spanId });
+          frames.push({ actual: at === undefined ? null : decodeText(at), id: ++env.spanId });
         } else if (tok.v === 'BMC') frames.push({ actual: null, id: 0 });
         else if (tok.v === 'EMC') frames.pop();
         else if (tok.v === 'Tj' || tok.v === 'TJ' || tok.v === "'" || tok.v === '"') {
           let f = null;
           for (let k = frames.length - 1; k >= 0; k--) if (frames[k].actual !== null) { f = frames[k]; break; }
           shows.push(f ? { text: f.actual, span: f.id } : null);
-        } else if (tok.v === 'BI') { /* inline image: skip to EI is handled by the tokenizer being lenient */ }
+        } else if (tok.v === 'Do' && env.depth < 6) {
+          const name = ops[0]?.name;
+          if (name !== undefined) {
+            table = table ?? xobjectTable(ctx, resources);
+            const num = table.get(name);
+            const obj = num === undefined ? null : readObject(ctx.text, ctx.bytes, ctx.xref, num);
+            if (obj && /\/Subtype\s*\/Form/.test(obj.dict)) {
+              const data = await decodeStream(obj);
+              if (!data) throw new Error('unsupported form stream');
+              const formRes = dictValue(ctx, obj.dict, 'Resources') ?? resources;
+              await parseContent(latin1(data), formRes, ctx, { ...env, depth: env.depth + 1 });
+            }
+          }
+        }
         stack[0] = [];
         break;
       }
@@ -219,15 +276,46 @@ export function createActualTextReader(bytes) {
       if (ctx === undefined) {
         const text = latin1(bytes);
         const xref = readXref(text);
-        ctx = xref ? { text, xref } : null;
+        ctx = xref ? { text, bytes, xref } : null;
       }
       if (!ctx) return null;
-      const content = await pageContent(ctx.text, bytes, ctx.xref, pageRef.num);
-      if (!content) return null;
-      const src = latin1(content);
-      return src.includes('ActualText') ? parseContent(src) : null;
+      const page = await pageContent(ctx, pageRef.num);
+      if (!page) return null;
+      const src = latin1(page.content);
+      const shows = await parseContent(src, page.resources, ctx);
+      return shows.some(Boolean) ? shows : null;
     } catch {
       return null;
     }
   };
+}
+
+
+/**
+ * Font weight / italic as the PDF itself declares them (FontDescriptor /FontWeight, /ItalicAngle, /Flags), keyed by the
+ * font's /FontName (subset prefix included). Needed because Chrome writes bold text as a *Type 3 font that is still called
+ * "Roboto-Regular"*: only the descriptor says 700. Returns an empty map when descriptors are not readable (e.g. packed in
+ * object streams); callers then fall back to the font name.
+ */
+export function readFontInfo(bytes) {
+  const info = new Map();
+  try {
+    const text = latin1(bytes);
+    for (const m of text.matchAll(/\/FontName\s*\/([^\s/<>\[\]()]+)/g)) {
+      let dict = null, from = m.index;
+      for (let tries = 0; tries < 3 && !dict; tries++) {
+        const start = text.lastIndexOf('<<', from);
+        if (start < 0) break;
+        const end = matchDictEnd(text, start);
+        if (end > m.index) dict = text.slice(start, end); else from = start - 1;
+      }
+      if (!dict) continue;
+      const weight = +(dict.match(/\/FontWeight\s+(\d+)/)?.[1] ?? 0);
+      const angle = +(dict.match(/\/ItalicAngle\s+(-?[\d.]+)/)?.[1] ?? 0);
+      const flags = +(dict.match(/\/Flags\s+(\d+)/)?.[1] ?? 0);
+      const prev = info.get(m[1]);
+      info.set(m[1], { weight: Math.max(weight, prev?.weight ?? 0), italic: Boolean(angle) || (flags & 64) !== 0 || Boolean(prev?.italic) });
+    }
+  } catch { /* optional */ }
+  return info;
 }

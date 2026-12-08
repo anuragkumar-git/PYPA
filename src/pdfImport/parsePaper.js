@@ -8,6 +8,8 @@ export const isGreen = (c) => c[1] > c[0] + 40 && c[1] > c[2] + 40;
 export const isRed = (c) => c[0] > c[1] + 80 && c[0] > c[2] + 80;
 
 const SUP_MAP = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹', '+': '⁺', '-': '⁻', '−': '⁻', '=': '⁼', '(': '⁽', ')': '⁾', n: 'ⁿ' };
+const SUB_MAP = { 0: '₀', 1: '₁', 2: '₂', 3: '₃', 4: '₄', 5: '₅', 6: '₆', 7: '₇', 8: '₈', 9: '₉', '+': '₊', '-': '₋', '−': '₋', '=': '₌', '(': '₍', ')': '₎', a: 'ₐ', e: 'ₑ', o: 'ₒ', x: 'ₓ', h: 'ₕ', k: 'ₖ', l: 'ₗ', m: 'ₘ', n: 'ₙ', p: 'ₚ', s: 'ₛ', t: 'ₜ' };
+const toSub = (t) => ([...t].every((ch) => SUB_MAP[ch]) ? [...t].map((ch) => SUB_MAP[ch]).join('') : `_(${t})`);
 const ORDINAL = /^(st|nd|rd|th)$/i;
 const toSup = (t) => (ORDINAL.test(t.trim()) ? t : [...t].every((ch) => SUP_MAP[ch]) ? [...t].map((ch) => SUP_MAP[ch]).join('') : `^(${t})`);
 
@@ -43,33 +45,104 @@ export function buildLines(runs) {
   }
   for (const r of small) {
     const minX = (ln) => Math.min(...ln.runs.map((q) => q.x));
-    // raised and smaller than the line → superscript; same baseline → ordinary text in a slightly smaller font
-    const sup = lines.find((ln) => ln.y - r.y > 0.12 * ln.fs && ln.y - r.y < 0.9 * ln.fs && r.x >= minX(ln) - 2);
-    if (sup) { sup.runs.push({ ...r, sup: true }); continue; }
+    // fallback for scripts the page-level pass (pdfRuns.markScripts) could not place: raised and smaller than the line
+    const cands = lines.filter((ln) => ln.y - r.y > 0.12 * ln.fs && ln.y - r.y < 0.9 * ln.fs && r.x >= minX(ln) - 2);
+    const sup = cands.sort((p, q) => Math.abs(p.y - r.y) - Math.abs(q.y - r.y))[0];
+    if (sup && r.text.trim()) { sup.runs.push({ ...r, sup: true, script: 'sup' }); continue; }
     const same = lines.find((ln) => Math.abs(ln.y - r.y) <= Math.max(0.12 * ln.fs, 0.8));
     if (same) same.runs.push(r); else lines.push({ y: r.y, fs: r.fs, runs: [r] });
   }
+  // bold / italic only count as emphasis when they differ from the block's own weight (a response sheet prints the whole
+  // question in bold, an answer key prints it regular; only the odd word out is emphasis)
+  const visible = runs.filter((r) => r.text.trim());
+  const weight = (key) => visible.reduce((n, r) => n + (r[key] ? r.text.replace(/\s/g, '').length : 0), 0);
+  const total = visible.reduce((n, r) => n + r.text.replace(/\s/g, '').length, 0) || 1;
+  const baseBold = weight('bold') * 2 >= total, baseItalic = weight('italic') * 2 >= total;
   for (const ln of lines) {
     ln.runs.sort((a, b) => a.x - b.x);
     let text = '', prev = null;
+    const pieces = [];
+    const addGap = (g) => { text += g; pieces.push({ t: g }); };
     for (const r of ln.runs) {
-      const piece = r.sup ? toSup(r.text) : r.text;
+      const script = r.script || (r.sup ? 'sup' : null);
+      const piece = script === 'sup' ? toSup(r.text) : script === 'sub' ? toSub(r.text) : r.text;
       if (prev) {
         const gap = r.x - prev.x2;
-        if (gap > 0.9 * ln.fs && !/\s$/.test(text) && !hasIndic(piece) && !hasIndic(text)) text += ' | ';
-        else if (gap > 0.2 * ln.fs && !/\s$/.test(text) && !/^\s/.test(piece)) text += ' ';
+        if (gap > 0.9 * ln.fs && !/\s$/.test(text) && !hasIndic(piece) && !hasIndic(text)) addGap(' | ');
+        else if (gap > 0.2 * ln.fs && !/\s$/.test(text) && !/^\s/.test(piece)) addGap(' ');
       }
       text += piece;
+      const b = Boolean(r.bold) !== baseBold && Boolean(r.bold), i = Boolean(r.italic) !== baseItalic && Boolean(r.italic);
+      if (r.ul) {                                       // split the run where the underline starts / stops
+        let k = 0;
+        while (k < r.chars.length) {
+          let e = k; while (e < r.chars.length && r.ul[e] === r.ul[k]) e++;
+          pieces.push({ t: r.chars.slice(k, e).join(''), u: r.ul[k], b, i, s: script });
+          k = e;
+        }
+      } else pieces.push({ t: r.text, b, i, s: script });
       prev = r;
     }
     const body = ln.runs.filter((r) => !r.sup);
     ln.text = text.replace(/[ \t\u00a0]+/g, ' ').trim();
+    ln.pieces = normPieces(pieces);
+    ln.rich = ln.pieces.some((p) => p.u || p.b || p.i || p.s);
+    ln.html = piecesToHtml(ln.pieces);
     ln.x0 = Math.min(...body.map((r) => r.x));
     ln.x2 = Math.max(...body.map((r) => r.x2));
     ln.isTable = ln.text.includes(' | ');
     ln.firstWordW = firstWordWidth(body);
   }
   return lines.sort((a, b) => a.y - b.y);
+}
+
+const escHtml = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** Merge neighbours with the same formatting, collapse whitespace across piece boundaries, trim the line. */
+function normPieces(pieces) {
+  // a blank between two underlined / bold / italic pieces belongs to the same emphasis (one continuous underline, not one per word)
+  const inherit = pieces.map((p, k) => {
+    if (p.br || p.img != null || p.t.trim() || k === 0 || k === pieces.length - 1) return p;
+    const a = pieces[k - 1], b = pieces[k + 1];
+    return { ...p, u: a.u && b.u, b: a.b && b.b, i: a.i && b.i };
+  });
+  const out = [];
+  let lastSpace = true;                                  // start of line: leading blanks are dropped
+  for (const p of inherit) {
+    if (p.br || p.img != null) {                          // line break / figure token: nothing merges across them
+      const prevP = out[out.length - 1];
+      if (prevP && !prevP.br && prevP.img == null) prevP.t = prevP.t.replace(/ +$/, '');
+      out.push(p.br ? { t: '', br: true } : { t: '', img: p.img });
+      lastSpace = true; continue;
+    }
+    let t = p.t.replace(/[ \t\u00a0]+/g, ' ');
+    if (lastSpace && t.startsWith(' ')) t = t.slice(1);
+    if (!t) continue;
+    lastSpace = t.endsWith(' ');
+    const q = out[out.length - 1];
+    if (q && !q.br && q.img == null && !!q.u === !!p.u && !!q.b === !!p.b && !!q.i === !!p.i && (q.s || null) === (p.s || null)) q.t += t;
+    else out.push({ ...p, t });
+  }
+  const last = out[out.length - 1];
+  if (last && !last.br && last.img == null) last.t = last.t.replace(/ +$/, '');
+  return out.filter((p) => p.t || p.br || p.img != null);
+}
+
+function piecesToHtml(pieces) {
+  return pieces
+    .map((p) => {
+      if (p.br) return '<br>';
+      // a figure sits in its own block, so the picture is always on a line of its own between the paragraphs
+      if (p.img != null) return `<div>[[QUESTION_IMAGE_${p.img}]]</div>`;
+      let h = escHtml(p.t);
+      if (p.u && h.trim()) h = `<u>${h}</u>`;
+      if (p.i) h = `<i>${h}</i>`;
+      if (p.b) h = `<b>${h}</b>`;
+      if (p.s === 'sup') h = `<sup>${h}</sup>`;
+      else if (p.s === 'sub') h = `<sub>${h}</sub>`;
+      return h;
+    })
+    .join('');
 }
 
 function firstWordWidth(runs) {
@@ -105,6 +178,51 @@ export function linesToText(lines, rightLimit) {
   return out.replace(/ +\n/g, '\n').replace(/\n +/g, '\n').trim();
 }
 
+/** Default for linesToHtml's `keepCovered`. Change this one line to keep (or drop) the text under pictures everywhere. */
+export const KEEP_COVERED_TEXT = 'indic';   
+/*'none': the image replaces the text, as before.
+'indic': only Gujarati and Hindi lines under a picture are kept (new default).
+'all': every line under a picture is kept. */
+
+/**
+ * Same joining rules as linesToText, but producing html (u / b / i / sup / sub / br). Returns null when nothing in the lines
+ * carries formatting and there is no figure, so plain questions stay plain.
+ * `mapText` is applied to every text node (used for the Indic visual-order fix).
+ *
+ * `figures` = [{ index, y, pg?, covers: Line[] }] from figures.js. Each one becomes a [[QUESTION_IMAGE_<index>]] token
+ * placed between the text lines by position; lines listed in `covers` are part of the picture and are left out
+ * (unless `keepCovered` says to keep them: see KEEP_COVERED_TEXT).
+ * Lines and figures are ordered by (pg, y) — `pg` only matters for blocks that continue over a page break.
+ */
+export function linesToHtml(lines, rightLimit, mapText = (t) => t, figures = [], keepCovered = KEEP_COVERED_TEXT) {
+  if (!figures.length && !lines.some((l) => l.rich)) return null;
+  // Lines that are part of a picture (a table's own text …) are normally left out because the picture shows them.
+  // keepCovered: 'none' = leave out, 'indic' = keep when the line is Gujarati / Hindi, 'all' = keep every line.
+  // A kept line stays in the html (searchable, selectable) and is placed right under its picture.
+  const keep = (ln) => keepCovered === 'all' || (keepCovered === 'indic' && hasIndic(ln.text));
+  const covered = new Set(figures.flatMap((f) => (f.covers || []).filter((ln) => !keep(ln))));
+  const pos = (o) => (o.pg || 0) * 1e4 + (o.top ?? o.y);
+  const items = [
+    ...lines.filter((l) => !covered.has(l)).map((l) => ({ line: l, at: pos(l) })),
+    ...figures.map((f) => ({ fig: f, at: pos(f) })),
+  ].sort((a, b) => a.at - b.at);
+  const all = [];
+  items.forEach((it, i) => {
+    if (it.fig) { all.push({ t: '', img: it.fig.index }); return; }
+    const ln = it.line;
+    all.push(...ln.pieces.map((p) => ({ ...p, t: mapText(p.t) })));
+    const next = items[i + 1];
+    if (!next || next.fig) return;                          // a figure is a block of its own: no separator needed
+    const nl = next.line;
+    if (nl.y - ln.y > 1.7 * 1.17 * ln.fs) { all.push({ t: '', br: true }, { t: '', br: true }); return; }
+    const spaceW = 0.278 * ln.fs;
+    const soft = !ln.isTable && !nl.isTable && ln.x2 + spaceW + nl.firstWordW > rightLimit - 1;
+    all.push(soft ? { t: ' ' } : { t: '', br: true });      // a wrapped line continues an underline / bold run across the break
+  });
+  const html = piecesToHtml(normPieces(all));
+  return html.replace(/^(<br>)+|(<br>)+$/g, '').trim() || null;
+}
+
 /** "Test Date | 27/03/2026" style header → metadata. */
 export function parseHeader(lines) {
   // Only exam facts are kept. The sheet also carries personal data (name, roll / registration number, centre,
@@ -119,6 +237,11 @@ export function parseHeader(lines) {
   meta.testDate = kv('Test Date');
   meta.testTime = kv('Test Time');
   meta.subject = kv('Subject');
+  // The sheet opens with the exam's own name ("GSSSB CBRT Adv 378 CCE 2026") before the candidate table. Personal rows
+  // (name, id, centre, photos) are still ignored.
+  const texts = lines.map((l) => l.text).filter(Boolean);
+  const LABEL = /^(Participant|Candidate|Test\s*(Date|Time|Center)|Subject|Roll|Registration|Application|Section\b|Q\.)/i;
+  meta.examName = texts.length && !LABEL.test(texts[0]) ? texts[0] : null;
   const all = meta.headerLines.join(' ');
   const pos = all.match(/Correct Answer will carry\s+([\d.]+)\s+marks?/i);
   const neg = all.match(/Incorrect Answer will carry\s+([\d./]+)\s+Negative/i);
@@ -148,6 +271,7 @@ export function factorOutPassages(questions, minChars = 160) {
       while (j < questions.length && questions[j].text.startsWith(passage)) {
         questions[j].passage = passage;
         questions[j].text = questions[j].text.slice(passage.length).trim();
+        questions[j].html = null;                  // the formatted version is not cut in step with the text
         j++;
       }
       i = j;

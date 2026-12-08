@@ -9,13 +9,14 @@
  * located from the text itself and from the rendered ink. Everything runs in the browser.
  */
 import { readTextRuns } from './pdfRuns.js';
-import { createActualTextReader } from './actualText.js';
-import { fixGujaratiVisualOrder, looksVisualOrder } from './gujaratiFix.js';
+import { cropQuestionFigures } from './figures.js';
 import { rasterizePage, releaseRaster, buildInk, inkBBox, rowProfile, bandsOf, isRuleBand, quietestRow, frameColumn, colourCensus, cropToBlob } from './imageCrop.js';
 import {
-  splitHiddenText, buildLines, splitSegments, linesToText, parseHeader, factorOutPassages, fixIndicVisualOrder, hasIndic,
+  splitHiddenText, buildLines, splitSegments, linesToText, linesToHtml, parseHeader, factorOutPassages, hasIndic,
   isChromeLine, INFO_LABEL, parseInfo, chosenToLabel, isGreen, isRed,
 } from './parsePaper.js';
+import { fixGujaratiVisualOrder, looksVisualOrder } from './gujaratiFix.js';
+import { createActualTextReader, readFontInfo } from './actualText.js';
 
 const Q_LABEL = /^Q\.?\s*(\d+)$/i;
 const OPT_LABEL = /^\s*\(?([A-Ea-e]|[1-9])[.)]\s?/;
@@ -38,12 +39,12 @@ export async function toBytes(src) {
 }
 
 /** Read one page into content lines, labels, info boxes… (no pixels needed yet). */
-async function readPage(page, lib, pageNo, readActual) {
+async function readPage(page, lib, pageNo, readActual, fontInfo) {
   const vp = page.getViewport({ scale: 1 });
   const pageW = vp.width, pageH = vp.height;
   // PDFium keeps the exact logical text of every Indic cluster in /ActualText (pdf.js drops it): use it when present
   const actual = readActual ? await readActual(page.ref) : null;
-  const allRuns = await readTextRuns(page, lib, { actual });
+  const allRuns = await readTextRuns(page, lib, { actual, fontInfo });
   const actualTextUsed = allRuns.actualTextUsed ?? 0;
   const raw = allRuns.filter((r) => !r.rotated);
   const { visible, sections: whiteBars } = splitHiddenText(raw);
@@ -90,20 +91,22 @@ async function readPage(page, lib, pageNo, readActual) {
     if (s && s.x < pageW * 0.3 && Q_LABEL.test(s.text.trim())) qLabels.push({ ...s, num: +s.text.trim().match(Q_LABEL)[1], line: l });
   }
   qLabels.sort((a, b) => a.y - b.y);
-  return { pageNo, pageW, pageH, actualTextUsed, runs, allRuns: raw, lines: content, sections, qLabels, infoGroups: groups, hard, headerLines: lines.filter((l) => !chromeLines.includes(l)) };
+  return { pageNo, pageW, pageH, actualTextUsed, fontsSeen: allRuns.fontsSeen ?? [], runs, allRuns: raw, lines: content, sections, qLabels, infoGroups: groups, hard, headerLines: lines.filter((l) => !chromeLines.includes(l)) };
 }
 
 export async function extractPaper(source, opts = {}) {
   const { scale = 3, onProgress, signal, fileName = source?.name ?? null } = opts;
   const lib = opts.pdfjsLib ?? (await import('pdfjs-dist'));
   const bytes = await toBytes(source);
-  const doc = await lib.getDocument({ data: bytes.slice() }).promise;      // pdf.js may detach the buffer it is given
+  const doc = await lib.getDocument({ data: bytes.slice(), fontExtraProperties: true }).promise;      // pdf.js may detach the buffer it is given
   const readActual = opts.useActualText === false ? null : createActualTextReader(bytes);
+  const fontInfo = readFontInfo(bytes);                  // bold / italic as declared in the PDF's font descriptors
   let producer = '';
   try { producer = (await doc.getMetadata())?.info?.Producer ?? ''; } catch { /* optional */ }
   const snapshots = opts.snapshots ?? 'auto';        // 'auto' = Indic text that has no /ActualText, 'always', 'never'
 
   let pagesActual = 0;
+  let fontsSeen = null;
   const raw = [];
   const sectionBars = [];
   const warnings = [];
@@ -116,7 +119,7 @@ export async function extractPaper(source, opts = {}) {
     if (signal?.aborted) throw new DOMException('Import cancelled', 'AbortError');
     onProgress?.({ page: pageNo, pages: doc.numPages, questions: raw.length });
     const page = await doc.getPage(pageNo);
-    const P = await readPage(page, lib, pageNo, readActual);
+    const P = await readPage(page, lib, pageNo, readActual, fontInfo);
     P.sections.forEach((s) => sectionBars.push({ page: pageNo, y: s.y, name: s.name }));
 
     // an info box at the very top of the page belongs to the last question of the previous page (box split by a page break)
@@ -132,6 +135,7 @@ export async function extractPaper(source, opts = {}) {
     if (!P.qLabels.length) { page.cleanup(); continue; }
 
     pagesActual += P.actualTextUsed;
+    if (opts.debug) (fontsSeen ??= []).push(...P.fontsSeen);
     const trusted = P.actualTextUsed > 0;      // text came from /ActualText: exact, no picture needed
     const wantSnap = (indic) => snapshots === 'always' || (snapshots === 'auto' && !trusted && indic);
     const R = await rasterizePage(page, scale);
@@ -180,7 +184,8 @@ export async function extractPaper(source, opts = {}) {
       if (afterLabel) qTextXs.push(afterLabel.x);
       const qTextX = afterLabel?.x ?? median(qTextXs) ?? q.x2 + 1.2 * q.fs;
       const optX = labels.length ? Math.min(...labels.map((l) => l.x)) : qTextX;
-      const optColX = Math.min(optX, qTextX);   // wrapped option lines return to the cell's left margin
+      const iconLeftX = labels.length ? Math.min(...labels.map((l) => l.x - 25)) : optX;
+      const optColX = Math.min(optX, qTextX, iconLeftX); // wrapped option lines return to the cell's left margin
 
       // right limit: a tall dark vertical rule (page frame) if there is one, else the page margin
       const frameX = frameColumn(R, R.dark, optX + 40, R.pageW - 2, q.y, Math.min(blockEnd, q.y + 120), 0.6);
@@ -260,8 +265,26 @@ export async function extractPaper(source, opts = {}) {
           });
           if (best >= 0 && bestGap <= 0.8 * ans.fs) take(best, band.y0, band.y1);
         }
-        for (let j = 0; j < labels.length; j++) if (!ext[j]) ext[j] = { y0: labels[j].y - 1.15 * labels[j].fs, y1: labels[j].y + 0.4 * labels[j].fs };
-        firstOptTop = ext[0].y0;
+        for (let j = 0; j < labels.length; j++) {
+  if (!ext[j]) {
+    ext[j] = {
+      y0: labels[j].y - 1.15 * labels[j].fs,
+      y1: labels[j].y + 0.4 * labels[j].fs,
+    };
+  }
+  const nextLabelY = j + 1 < labels.length ? labels[j + 1].y - 1.15 * labels[j + 1].fs : blockEnd;
+  const optTextLines = P.lines.filter(
+    (l) =>
+      l.y >= labels[j].y - 0.5 &&
+      l.y < nextLabelY &&
+      l.segs.some((sg) => sg.x2 > optColX && sg.x < rightEdge && sg.text.trim() !== 'Ans')
+  );
+  if (optTextLines.length) {
+    const lastLine = optTextLines[optTextLines.length - 1];
+    ext[j].y1 = Math.max(ext[j].y1, lastLine.y + 0.4 * lastLine.fs);
+  }
+}
+firstOptTop = ext[0].y0;
       } else flags.push('options-not-found');
 
       // ---- question ------------------------------------------------------------------------------
@@ -271,17 +294,15 @@ export async function extractPaper(source, opts = {}) {
       const qRuns = qSegs.flatMap((s) => s.runs);
       const qLines = buildLines(qRuns);
       const images = [];
-      const qInk = inkBBox(R, R.resid, qRegion);
-      if (qInk) {
-        let rect = qInk;
-        const overlap = (ln) => Math.min(ln.y + 0.25 * ln.fs, qInk.y1) - Math.max(ln.y - 0.85 * ln.fs, qInk.y0);
-        const inline = qLines.some((ln) => overlap(ln) >= 2.2 && (ln.x0 < qInk.x0 - 1 || ln.x2 > qInk.x1 + 1));
-        if (inline) {
-          const bs = qRuns.map((r) => box(r, 1.0, 0.3));
-          rect = { x0: Math.min(qInk.x0, ...bs.map((x) => x.x0)), y0: Math.min(qInk.y0, ...bs.map((x) => x.y0)), x1: Math.max(qInk.x1, ...bs.map((x) => x.x1)), y1: Math.max(qInk.y1, ...bs.map((x) => x.y1)) };
-          flags.push('mixed-content');
-        }
-        images.push(await cropToBlob(R, rect, { pad: 3, clip: qRegion, avoid: inline ? [] : qRuns.map((r) => box(r, 1.0, 0.3)) }));
+      const figures = [];
+      const qInk = inkBBox(R, R.resid, qRegion);     // still used by the whole-question snapshot below
+      // every picture in the question is cropped on its own and remembers its place between the text lines
+      for (const f of await cropQuestionFigures(R, qRegion, qLines)) {
+        f.index = images.length;
+        images.push(f.image);
+        figures.push(f);
+        // A picture that shares a line with words is cropped together with them (`f.mixed`). That is how the page is
+        // printed, not a defect, so it is not flagged for review.
       }
 
       // ---- options -------------------------------------------------------------------------------
@@ -289,7 +310,10 @@ export async function extractPaper(source, opts = {}) {
       for (let j = 0; j < labels.length; j++) {
         const lab = labels[j], { y0, y1 } = ext[j];
         const rowRuns = P.lines.filter((l) => l.y >= y0 - 0.5 && l.y <= y1 + 0.35 * l.fs).flatMap((l) => l.segs).filter((s) => s.x >= optColX - 2 && s.x < rightEdge).flatMap((s) => s.runs);
-        const text = linesToText(buildLines(rowRuns), -Infinity).replace(OPT_LABEL, '').trim();
+        const rowLines = buildLines(rowRuns);
+        const text = linesToText(rowLines, -Infinity).replace(OPT_LABEL, '').trim();
+        // formatted version (null when plain); the "1." label is dropped from its start just like from the text
+        const html = linesToHtml(rowLines, -Infinity)?.replace(OPT_LABEL, '').trim() || null;
         const region = { x0: lab.x, x1: rightEdge, y0: y0 - 0.5, y1: y1 + 0.5 };
         const ink = inkBBox(R, R.resid, region);
         const image = ink ? await cropToBlob(R, ink, { pad: 2, clip: region, avoid: rowRuns.map((r) => box(r, 1.0, 0.3)) }) : null;
@@ -312,7 +336,7 @@ export async function extractPaper(source, opts = {}) {
             snapshot = await cropToBlob(R, rect, { pad: 1, clip: { x0: optColX - 1, x1: rightEdge, y0: y0 - 1, y1: y1 + 4 }, whiteout: white });
           }
         }
-        options.push({ label: String.fromCharCode(65 + j), text, image, snapshot, isCorrect: greenMark, _wrong: wrong, _icon: icon, _iconDisagrees: (textGreen && iconRed) || (textRed && iconGreen) });
+        options.push({ label: String.fromCharCode(65 + j), text, html, image, snapshot, isCorrect: greenMark, _wrong: wrong, _icon: icon, _iconDisagrees: (textGreen && iconRed) || (textRed && iconGreen) });
       }
 
       let qSnapshot = null;
@@ -322,7 +346,7 @@ export async function extractPaper(source, opts = {}) {
       }
 
       prevBottom = ext.length ? Math.max(...ext.filter(Boolean).map((e) => e.y1), 0) : qBottom;
-      const entry = { number: q.num, pageNo, y: q.y, qLines, passageLines, passageImages, images, snapshot: qSnapshot, options, info, flags, optionStyle: b.style };
+      const entry = { number: q.num, pageNo, y: q.y, qLines, figures, passageLines, passageImages, images, snapshot: qSnapshot, options, info, flags, optionStyle: b.style };
       if (opts.debug) entry.debug = { hard: P.hard.map((h) => [h.x0, h.y0, h.x1, h.y1].map((v) => +v.toFixed(1))), lines: P.lines.filter((l) => l.y > q.y - 3 && l.y < blockEnd).map((l) => [+l.y.toFixed(1), l.segs.map((sg) => [sg.text.slice(0, 10), +sg.x.toFixed(1)])]), icons: options.map((o) => o._icon), labx: labels.map((l) => +l.x.toFixed(1)), q: [q.x, q.y], qTextX, optX, frameX, rightEdge, qRegion, qInk, qBottom, firstOptTop, ext, optInk: options.map((o) => !!o.image) };
       raw.push(entry);
       prevQuestion = entry;
@@ -341,6 +365,7 @@ export async function extractPaper(source, opts = {}) {
   const rawSample = raw.flatMap((r) => [...(r.qLines || []).map((l) => l.text), ...r.options.map((o) => o.text)]).join('\n');
   const indicVisual = opts.indicVisualOrder ?? (!fromActualText && (/skia/i.test(producer) || looksVisualOrder(rawSample)));
   const fix = (t) => (indicVisual ? fixGujaratiVisualOrder(t) : t);
+  const fixHtml = (h) => (indicVisual ? h.replace(/(^|>)([^<]+)/g, (m, a, t) => a + fix(t)) : h);
 
   // shared passages (comprehension sets): identical passage → one entry, referenced by passageId
   const passages = [];
@@ -359,6 +384,8 @@ export async function extractPaper(source, opts = {}) {
     const correct = r.options.filter((o) => o.isCorrect);
     const flags = [...r.flags];
     const text = fix(linesToText(r.qLines, rightLimit));
+    // [[QUESTION_IMAGE_n]] tokens index into `images`; with a whole-question snapshot the picture is shown instead of the html
+    const html = linesToHtml(r.qLines, rightLimit, fix, r.snapshot ? [] : r.figures);
     if (!text && !r.images.length && !r.snapshot) flags.push('empty-question');
     if (r.options.length && r.options.length < 2) flags.push('options-not-found');
     if (r.options.length && correct.length === 0) flags.push('no-correct-marked');
@@ -378,9 +405,10 @@ export async function extractPaper(source, opts = {}) {
       passage: pas ? pas.text : null,
       passageId: pas ? pas.id : null,
       text,
+      html,
       images: r.images,
       snapshot: r.snapshot,
-      options: r.options.map(({ label, text: t, image, snapshot, isCorrect }, j) => ({ label, text: fix(t), image, snapshot, isCorrect, sourceId: r.info.optionIds?.[j] ?? null })),
+      options: r.options.map(({ label, text: t, html: h, image, snapshot, isCorrect }, j) => ({ label, text: fix(t), html: h ? fixHtml(h) : null, image, snapshot, isCorrect, sourceId: r.info.optionIds?.[j] ?? null })),
       correct: correct.length === 1 ? correct[0].label : null,
       candidateChoice: choice,
       status: r.info.status ?? null,
@@ -398,8 +426,8 @@ export async function extractPaper(source, opts = {}) {
 
   return {
     schemaVersion: 2,
-    source: { fileName, pageCount: doc.numPages, extractedAt: new Date().toISOString(), extractorVersion: EXTRACTOR_VERSION },
-    title: [meta.subject, meta.testDate, meta.testTime].filter(Boolean).join(' · ') || fileName || 'Imported paper',
+    source: { fileName, pageCount: doc.numPages, extractedAt: new Date().toISOString(), extractorVersion: EXTRACTOR_VERSION, ...(opts.debug ? { fonts: fontsSeen ?? [] } : {}) },
+    title: [meta.examName || meta.subject, meta.testDate, meta.testTime].filter(Boolean).join(' · ') || fileName || 'Imported paper',
     meta,
     sections,
     passages: passages.map(({ id, text, images }) => ({ id, text, images })),

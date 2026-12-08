@@ -17,13 +17,14 @@
  * Image / option / correct-answer logic is the response-sheet logic (imageCrop.js, colour of text + icon).
  */
 import { readTextRuns } from './pdfRuns.js';
+import { cropQuestionFigures } from './figures.js';
 import { rasterizePage, releaseRaster, buildInk, inkBBox, rowProfile, quietestRow, frameColumn, colourCensus, cropToBlob } from './imageCrop.js';
 import {
-  splitHiddenText, buildLines, linesToText, hasIndic, isChromeLine, isGreen, isRed, factorOutPassages,
+  splitHiddenText, buildLines, linesToText, linesToHtml, hasIndic, isChromeLine, isGreen, isRed, factorOutPassages,
 } from './parsePaper.js';
 import { toBytes } from './extractPaper.js';
 import { fixGujaratiVisualOrder, looksVisualOrder } from './gujaratiFix.js';
-import { createActualTextReader } from './actualText.js';
+import { createActualTextReader, readFontInfo } from './actualText.js';
 
 const EXTRACTOR_VERSION = 3;
 const QNUM = /^Question\s*Number\s*:\s*(\d+)\s*Question\s*Id\s*:\s*(\d+)/i;
@@ -84,22 +85,24 @@ function findOptionId(line) {
 // (kept as tall as the icon only: option rows can be just ~13pt apart, a taller cell would read the neighbouring row's icon)
 const iconCell = (id, line) => ({ x0: id.x2 + 1, x1: Math.min(id.textX - 0.4, id.x2 + 22), y0: line.y - 0.85 * line.fs - 0.5, y1: line.y + 0.2 * line.fs + 0.5 });
 
+const escapeHtml = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 /** ---------- pass A: text structure of one page (no pixels) -------------------------------------------------- */
-async function readKeyPage(page, lib, pageNo, readActual) {
+async function readKeyPage(page, lib, pageNo, readActual, fontInfo) {
   const { width: pageW, height: pageH } = page.getViewport({ scale: 1 });
   // PDFium (Chrome / Edge "Save as PDF") keeps the correct Gujarati in /ActualText; pdf.js alone loses ligatures like બ્ર, સ્ર, શ્લ
   const actual = readActual ? await readActual(page.ref) : null;
-  const allRuns = await readTextRuns(page, lib, { actual });
+  const allRuns = await readTextRuns(page, lib, { actual, fontInfo });
   const actualTextUsed = allRuns.actualTextUsed ?? 0;
   const raw = allRuns.filter((r) => !r.rotated);
   const { visible } = splitHiddenText(raw);
   const chrome = buildLines(visible).filter((l) => isChromeLine(l.text, l.y, pageH));       // browser header / footer
   const hard = chrome.map((l) => ({ x0: l.x0 - 2, x1: l.x2 + 2, y0: l.y - 1.2 * l.fs, y1: l.y + 0.5 * l.fs }));
   const runs = visible.filter((r) => !hard.some((h) => inside(h, (r.x + r.x2) / 2, r.y - 0.3 * r.fs)));
-  const lines = buildLines(runs).map((l) => ({ ...l, t: norm(l.text) })).filter((l) => l.t);
+  const lines = buildLines(runs).map((l) => ({ ...l, t: norm(l.text), pg: pageNo })).filter((l) => l.t);
   const head = chrome.filter((l) => l.y < pageH / 2), foot = chrome.filter((l) => l.y >= pageH / 2);
   return {
-    pageNo, pageW, pageH, allRuns: raw, hard, lines, items: [], actualTextUsed,
+    pageNo, pageW, pageH, allRuns: raw, hard, lines, items: [], actualTextUsed, fontsSeen: allRuns.fontsSeen ?? [],
     dom: median(lines.map((l) => l.fs)) ?? 10,
     topLimit: head.length ? Math.max(...head.map((l) => l.y + 0.5 * l.fs)) + 1 : 2,
     bottomLimit: foot.length ? Math.min(...foot.map((l) => l.y - 1.2 * l.fs)) - 1 : pageH - 2,
@@ -125,7 +128,7 @@ function scanPage(P, S) {
     }
     const m = t.match(QNUM);
     if (m) {
-      const block = { num: +m[1], qid: m[2], section: S.section, pageNo: P.pageNo, y: line.y, qLines: [], options: [], images: [], snapshots: [] };
+      const block = { num: +m[1], qid: m[2], section: S.section, pageNo: P.pageNo, y: line.y, qLines: [], options: [], images: [], figures: [], snapshots: [] };
       S.blocks.push(block); S.block = block; S.opt = null; S.mode = 'question';
       P.items.push({ kind: 'anchor', block, line });
       continue;
@@ -190,17 +193,13 @@ async function cropPage(page, P, scale, snapshots, trusted = false) {
       const qRegion = { x0: Math.max(0, Math.min(...lefts) - 1.5), x1: rightEdge, y0: yTop, y1: qEnd };
       if (qRegion.y1 - qRegion.y0 > 2) {
         const qLines = qItems.map((i) => i.line), qRuns = qLines.flatMap((l) => l.runs);
-        const qInk = inkBBox(R, R.resid, qRegion);
-        if (qInk) {
-          let rect = qInk;
-          const overlap = (ln) => Math.min(ln.y + 0.25 * ln.fs, qInk.y1) - Math.max(ln.y - 0.85 * ln.fs, qInk.y0);
-          const inline = qLines.some((ln) => overlap(ln) >= 2.2 && (ln.x0 < qInk.x0 - 1 || ln.x2 > qInk.x1 + 1));
-          if (inline) {                                      // formula images sit between words: keep the whole line area
-            const bs = qRuns.map((r) => box(r, 1.0, 0.3));
-            rect = { x0: Math.min(qInk.x0, ...bs.map((x) => x.x0)), y0: Math.min(qInk.y0, ...bs.map((x) => x.y0)), x1: Math.max(qInk.x1, ...bs.map((x) => x.x1)), y1: Math.max(qInk.y1, ...bs.map((x) => x.y1)) };
-            b.mixed = true;
-          }
-          b.images.push(await cropToBlob(R, rect, { pad: 3, clip: qRegion, avoid: inline ? [] : qRuns.map((r) => box(r, 1.0, 0.3)) }));
+        const qInk = inkBBox(R, R.resid, qRegion);     // still used by the whole-question snapshot below
+        // every picture is cropped on its own and remembers its place between the text lines (tokens index into b.images)
+        for (const f of await cropQuestionFigures(R, qRegion, qLines)) {
+          f.index = b.images.length;
+          f.pg = P.pageNo;
+          b.images.push(f.image);
+          b.figures.push(f);
         }
         if (qRuns.length && wantSnap(qLines.some((l) => hasIndic(l.t)))) {
           // Indic marks reach far above / below the line, so cut against the neighbouring lines at the quietest ink row
@@ -267,8 +266,9 @@ export async function extractAnswerKey(source, opts = {}) {
   const { scale = 3, onProgress, signal, fileName = source?.name ?? null } = opts;
   const lib = opts.pdfjsLib ?? (await import('pdfjs-dist'));
   const bytes = await toBytes(source);
-  const doc = await lib.getDocument({ data: bytes.slice() }).promise;       // pdf.js may detach the buffer it is given
+  const doc = await lib.getDocument({ data: bytes.slice(), fontExtraProperties: true }).promise;       // pdf.js may detach the buffer it is given
   const readActual = opts.useActualText === false ? null : createActualTextReader(bytes);
+  const fontInfo = readFontInfo(bytes);                  // bold / italic as declared in the PDF's font descriptors
   let producer = '';
   try { producer = (await doc.getMetadata())?.info?.Producer ?? ''; } catch { /* optional */ }
   const snapshots = opts.snapshots ?? 'auto';             // 'auto' = Indic text without /ActualText only, 'always', 'never'
@@ -280,7 +280,7 @@ export async function extractAnswerKey(source, opts = {}) {
   for (let n = 1; n <= doc.numPages; n++) {
     aborted();
     const page = await doc.getPage(n);
-    const P = await readKeyPage(page, lib, n, readActual);
+    const P = await readKeyPage(page, lib, n, readActual, fontInfo);
     scanPage(P, S);
     pages.push(P);
     page.cleanup();
@@ -311,19 +311,23 @@ export async function extractAnswerKey(source, opts = {}) {
   const views = S.blocks.map((b) => {
     const flags = [];
     const text = fix(linesToText(b.qLines, rightLimit));
+    // null unless something is bold / underlined / sup / sub or the question has a figure; [[QUESTION_IMAGE_n]] index b.images
+    const html = linesToHtml(b.qLines, rightLimit, fix, b.snapshots.length ? [] : b.figures);
     // option rows that follow the 4th one belong to a question whose header is missing (damaged / cut PDF): never let them in
     const extra = b.options.length > 4;
     const options = b.options.slice(0, 4).map((o, j) => {
       const c = o.crop ?? {};
       const t = fix(o.parts.map((p) => linesToText(buildLines(p.runs), -Infinity)).join(' ').trim());
+      const optHtml = o.parts.map((p) => linesToHtml(buildLines(p.runs), -Infinity, fix)).some(Boolean)
+        ? o.parts.map((p) => { const ls = buildLines(p.runs); return linesToHtml(ls, -Infinity, fix) ?? escapeHtml(linesToText(ls, -Infinity)); }).join(' ').trim()
+        : null;
       // green id / green text / green tick = correct; red = wrong. If both colours show up on one row, majority wins and it is flagged.
       const g = (c.greenSrc ?? []).filter(Boolean).length, r = (c.redSrc ?? []).filter(Boolean).length;
-      return { label: String.fromCharCode(65 + j), text: t, image: c.image ?? null, snapshot: c.snapshot ?? null, isCorrect: g > r, sourceId: o.id.id, _mismatch: g > 0 && r > 0 };
+      return { label: String.fromCharCode(65 + j), text: t, html: optHtml, image: c.image ?? null, snapshot: c.snapshot ?? null, isCorrect: g > r, sourceId: o.id.id, _mismatch: g > 0 && r > 0 };
     });
     const correct = options.filter((o) => o.isCorrect);
     if (extra) flags.push('extra-options-dropped');
     if (!text && !b.images.length && !b.snapshots.length) flags.push('empty-question');
-    if (b.mixed) flags.push('mixed-content');
     if (!options.length) flags.push('options-not-found');
     else if (options.length < 2) flags.push('options-not-found');
     if (options.length && !correct.length) flags.push('no-correct-marked');
@@ -334,7 +338,9 @@ export async function extractAnswerKey(source, opts = {}) {
     const sample = [text, ...options.map((o) => o.text)].join(' ');
     const letters = (sample.match(/\p{L}/gu) || []).length, guj = (sample.match(GUJ) || []).length;
     const lang = !letters ? 'unknown' : guj / letters >= 0.3 ? 'gu' : 'en';
-    return { b, number: b.num, qid: b.qid, section: b.section, pageNo: b.pageNo, y: b.y, text, images: b.images, snapshot: b.snapshots[0] ?? null, extraSnapshots: b.snapshots.slice(1), options, correct: correct.length === 1 ? correct[0].label : null, flags, lang };
+    return { b, number: b.num, qid: b.qid, section: b.section, pageNo: b.pageNo, y: b.y, text, html, images: b.images, snapshot: b.snapshots[0] ?? null, extraSnapshots: b.snapshots.slice(1),
+      imageHasText: b.figures.map((f) => f.covers.length > 0),        // false = a pure picture (equation, diagram), true = the crop also holds printed words / a table's text
+      options, correct: correct.length === 1 ? correct[0].label : null, flags, lang };
   });
 
   // ---------- pair the two printings of every question (same Question Id) -----------------------------------------
@@ -367,8 +373,8 @@ export async function extractAnswerKey(source, opts = {}) {
       const same = guj === main;
       const gOpts = guj.options;
       gujView = {
-        text: guj.text, images: guj.images, snapshot: guj.snapshot ?? guj.extraSnapshots[0] ?? null,
-        options: options.map((o, j) => { const g = gOpts.find((x) => x.sourceId === o.sourceId) ?? gOpts[j]; return g ? { text: g.text, image: g.image, snapshot: g.snapshot } : { text: '', image: null, snapshot: null }; }),
+        text: guj.text, html: guj.html, images: guj.images, imageHasText: guj.imageHasText, snapshot: guj.snapshot ?? guj.extraSnapshots[0] ?? null,
+        options: options.map((o, j) => { const g = gOpts.find((x) => x.sourceId === o.sourceId) ?? gOpts[j]; return g ? { text: g.text, html: g.html, image: g.image, snapshot: g.snapshot } : { text: '', html: null, image: null, snapshot: null }; }),
       };
       if (!same) {
         for (const f of guj.flags) if (!/correct-marked$/.test(f) && !flags.includes(`guj-${f}`)) flags.push(`guj-${f}`);
@@ -383,8 +389,8 @@ export async function extractAnswerKey(source, opts = {}) {
     const correct = options.filter((o) => o.isCorrect);
     questions.push({
       id: `q${questions.length + 1}`, number: main.number, section: main.section ?? null, type: 'MCQ', sourceId: main.qid,
-      passage: null, passageId: null, text: main.text, images: main.images, snapshot: main.snapshot,
-      options: options.map(({ label, text, image, snapshot, isCorrect, sourceId }) => ({ label, text, image, snapshot, isCorrect, sourceId })),
+      passage: null, passageId: null, text: main.text, html: main.html, images: main.images, imageHasText: main.imageHasText, snapshot: main.snapshot,
+      options: options.map(({ label, text, html, image, snapshot, isCorrect, sourceId }) => ({ label, text, html, image, snapshot, isCorrect, sourceId })),
       correct: correct.length === 1 ? correct[0].label : null, candidateChoice: null, status: null,
       flags, lang: main.lang, guj: gujView, pageNo: main.pageNo,
     });
@@ -403,7 +409,9 @@ export async function extractAnswerKey(source, opts = {}) {
 
   return {
     schemaVersion: 2,
-    source: { fileName, pageCount: doc.numPages, extractedAt: new Date().toISOString(), extractorVersion: EXTRACTOR_VERSION, kind: 'answer-key', textSource: fromActualText ? 'actual-text' : visualOrder ? 'glyph-text-repaired' : 'glyph-text' },
+    source: { fileName, pageCount: doc.numPages, extractedAt: new Date().toISOString(), extractorVersion: EXTRACTOR_VERSION, kind: 'answer-key', textSource: fromActualText ? 'actual-text' : visualOrder ? 'glyph-text-repaired' : 'glyph-text',
+      ...(opts.debug ? { fonts: pages.flatMap((P) => P.fontsSeen) } : {}) },       // debug: bold / italic verdict per font
+
     title: meta.paperName || meta.subject || fileName || 'Imported answer key',
     meta, sections, passages: [], questions, warnings,
   };

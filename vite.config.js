@@ -13,12 +13,12 @@ export default defineConfig({
 
       manifest: {
         id: "/",
-        name: "PYQ Tracker",
+        name: "PYPA — Previous-Year Paper Attempts",
         short_name: "PYPA",
         description:
-          "Offline-first Previous Year Questions practice and tracking app.",
+          "Practise previous-year papers in a real exam interface, offline, with your own papers and analytics.",
 
-        theme_color: "#0B3B73",
+        theme_color: "#0a7d6a",
         background_color: "#FFFFFF",
 
         display: "standalone",
@@ -60,7 +60,11 @@ export default defineConfig({
 
         cleanupOutdatedCaches: true,
         clientsClaim: true,
-        skipWaiting: true,
+        // The app shows an "Update now" toast and activates the new worker on request; a worker
+        // that skipped waiting on its own would swap code under a running exam.
+        skipWaiting: false,
+        // Never answer API calls with the app shell.
+        navigateFallbackDenylist: [/^\/api\//],
 
         // Prevent large application bundles from being excluded.
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,

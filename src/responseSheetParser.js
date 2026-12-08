@@ -1,57 +1,13 @@
+import { sanitizeQuestionHtml } from "./lib/richText.js";
+
 const RESPONSE_SHEET_IMAGE_ORIGIN = "https://rrb.digialm.com/";
 const IMAGE_DATA_URL = /^data:image\/(png|jpe?g|webp|gif|avif|bmp|svg\+xml);base64,/i;
 const IMAGE_EXTENSIONS = /\.(?:png|jpe?g|webp|gif|avif|bmp|svg)(?:[?#].*)?$/i;
 
-// Keep formatting from imported question cells, but never retain executable HTML.
-const SAFE_QUESTION_TAGS = new Set([
-  "br", "strong", "b", "em", "i", "u", "s", "del", "sup", "sub",
-  "span", "p", "div", "table", "thead", "tbody", "tfoot", "tr", "td",
-  "th", "ul", "ol", "li", "blockquote", "pre", "code",
-]);
-const DROP_QUESTION_TAGS = new Set([
-  "script", "style", "iframe", "object", "embed", "form", "input", "button",
-  "textarea", "select", "option", "svg", "math", "video", "audio", "link",
-  "meta", "base", "canvas",
-]);
-
-export function sanitizeQuestionHtml(value) {
-  if (typeof value !== "string" || !value.trim()) return "";
-  const parsed = new DOMParser().parseFromString(`<body>${value}</body>`, "text/html");
-  const clean = (parent) => {
-    for (const node of Array.from(parent.childNodes)) {
-      if (node.nodeType === Node.COMMENT_NODE) {
-        node.remove();
-        continue;
-      }
-      if (node.nodeType !== Node.ELEMENT_NODE) continue;
-      const tag = node.tagName.toLowerCase();
-      if (tag === "img" || DROP_QUESTION_TAGS.has(tag)) {
-        node.remove();
-        continue;
-      }
-      if (!SAFE_QUESTION_TAGS.has(tag)) {
-        node.replaceWith(...Array.from(node.childNodes));
-        continue;
-      }
-      for (const attribute of Array.from(node.attributes)) {
-        const name = attribute.name.toLowerCase();
-        const allowed = (tag === "td" || tag === "th") &&
-          ["colspan", "rowspan", "align"].includes(name);
-        if (!allowed) node.removeAttribute(attribute.name);
-      }
-      clean(node);
-    }
-  };
-  clean(parsed.body);
-  return parsed.body.innerHTML;
-}
-
-function getCellQuestionHtml(cell, { removeOptionNumber = false } = {}) {
+function getCellQuestionHtml(cell, { removeOptionNumber = false, token = "QUESTION" } = {}) {
   if (!cell) return "";
 
   const clone = cell.cloneNode(true);
-
-  // clone.querySelectorAll("img").forEach((img) => img.remove());
 
   // Remove invisible white text used by the response sheet.
   clone
@@ -79,7 +35,7 @@ function getCellQuestionHtml(cell, { removeOptionNumber = false } = {}) {
     }
 
     const placeholder = document.createElement("span");
-    placeholder.textContent = `[[QUESTION_IMAGE_${imageIndex}]]`;
+    placeholder.textContent = `[[${token}_IMAGE_${imageIndex}]]`;
 
     img.replaceWith(placeholder);
     imageIndex++;
@@ -227,6 +183,28 @@ function resolveImageSource(img, imageOrigin = RESPONSE_SHEET_IMAGE_ORIGIN) {
   return `${origin}${src}`;
 }
 
+
+function readSheetMetadata(doc) {
+  const infoText = cleanText(doc.querySelector(".main-info-pnl")?.textContent || "");
+  const examGroup = getLabelValue(infoText, /Subject\s*\/\s*Exam\s*Group\s*([\s\S]*?)(?:Application Photograph|Exam Day Photograph|\* Note|$)/i);
+  const dateText = getLabelValue(infoText, /Test\s*Date\s*(\d{2}\/\d{2}\/\d{4})/i);
+  const time = getLabelValue(infoText, /Test\s*Time\s*([\d:]+\s*[AP]M\s*-\s*[\d:]+\s*[AP]M)/i);
+  const markSchemeText = infoText.match(/Correct Answer will carry\s*([^.]+)\.\s*Incorrect Answer will carry\s*([^.]+)\./i);
+  const positiveMarks = markSchemeText ? parseMarkValue(markSchemeText[1]) : 1;
+  const parsedNegativeMarks = markSchemeText ? parseMarkValue(markSchemeText[2]) : 0.25;
+  const negativeMarks = parsedNegativeMarks === null ? 0.25 : Math.abs(parsedNegativeMarks);
+  return { examGroup, dateText, time, positiveMarks, negativeMarks, parsedDate: parseExamDate(dateText) };
+}
+
+/** Cheap header-only read, so the caller can name the paper before the full parse. */
+export function peekResponseSheetMetadata(htmlText) {
+  if (typeof htmlText !== "string" || !htmlText.trim()) return null;
+  const doc = new DOMParser().parseFromString(htmlText, "text/html");
+  if (!doc.querySelector(".question-pnl")) return null;
+  const meta = readSheetMetadata(doc);
+  return { examGroup: meta.examGroup, dateText: meta.dateText, date: meta.parsedDate, shift: meta.time };
+}
+
 /** Parses the common TCS iON / Digialm response-sheet HTML structure. */
 export async function parseTcsIonResponseSheet(htmlText, paperId, imageOrigin = RESPONSE_SHEET_IMAGE_ORIGIN) {
   if (typeof htmlText !== "string" || !htmlText.trim()) {
@@ -242,15 +220,8 @@ export async function parseTcsIonResponseSheet(htmlText, paperId, imageOrigin = 
     throw new Error("The response sheet contains too many questions to import safely.");
   }
 
-  const infoText = cleanText(doc.querySelector(".main-info-pnl")?.textContent || "");
-  const examGroup = getLabelValue(infoText, /Subject\s*\/\s*Exam\s*Group\s*([\s\S]*?)(?:Application Photograph|Exam Day Photograph|\* Note|$)/i);
-  const dateText = getLabelValue(infoText, /Test\s*Date\s*(\d{2}\/\d{2}\/\d{4})/i);
-  const time = getLabelValue(infoText, /Test\s*Time\s*([\d:]+\s*[AP]M\s*-\s*[\d:]+\s*[AP]M)/i);
-  const markSchemeText = infoText.match(/Correct Answer will carry\s*([^.]+)\.\s*Incorrect Answer will carry\s*([^.]+)\./i);
-  const positiveMarks = markSchemeText ? parseMarkValue(markSchemeText[1]) : 1;
-  const parsedNegativeMarks = markSchemeText ? parseMarkValue(markSchemeText[2]) : 0.25;
-  const negativeMarks = parsedNegativeMarks === null ? 0.25 : Math.abs(parsedNegativeMarks);
-  const parsedDate = parseExamDate(dateText);
+  const sheetMeta = readSheetMetadata(doc);
+  const { examGroup, dateText, time, positiveMarks, negativeMarks, parsedDate } = sheetMeta;
 
   const imageEntries = [];
   const questionIssues = [];
@@ -286,53 +257,32 @@ export async function parseTcsIonResponseSheet(htmlText, paperId, imageOrigin = 
     const comprehensionText = comprehensionCell
       ? getCellTextWithoutImages(comprehensionCell).trim()
       : "";
-
     const questionText = getCellTextWithoutImages(questionCell);
 
+    // The passage and the stem are stored separately (comprehension* vs question*); the shared
+    // renderer shows the passage above the stem. Each has its own image token namespace.
     const comprehensionHtml = comprehensionCell
-      ? getCellQuestionHtml(comprehensionCell)
+      ? getCellQuestionHtml(comprehensionCell, { token: "PASSAGE" })
       : "";
+    const questionHtml = getCellQuestionHtml(questionCell);
+    const question = questionText;
 
-    const questionHtmlPart = getCellQuestionHtml(questionCell);
-
-    const questionHtml = [
-      comprehensionHtml,
-      questionHtmlPart,
-    ].filter(Boolean).join("<br>");
-
-    const question = [
-      comprehensionText,
-      questionText,
-    ].filter(Boolean).join("\n\n");
-
-    // Collect images from both the comprehension and the actual question.
-    const questionImages = getNonMarkerImages(questionCell)
-
-    const questionImagePaths = [];
-
-    for (let imageIndex = 0; imageIndex < questionImages.length; imageIndex++) {
-      const stored = await storeImage(
-        questionImages[imageIndex],
-        questionNumber,
-        `question-${imageIndex + 1}`,
-      );
-
-      if (stored.path) questionImagePaths.push(stored.path);
-
-      if (stored.issue) {
-        localIssues.push(stored.issue);
-      }
+    const comprehensionImagePaths = [];
+    const passageImages = getNonMarkerImages(comprehensionCell);
+    for (let imageIndex = 0; imageIndex < passageImages.length; imageIndex++) {
+      const stored = await storeImage(passageImages[imageIndex], questionNumber, `passage-${imageIndex + 1}`);
+      if (stored.path) comprehensionImagePaths.push(stored.path);
+      if (stored.issue) localIssues.push(stored.issue);
     }
 
-    // Backward compatibility: existing PYPA code still reads questionImage.
+    const questionImages = getNonMarkerImages(questionCell);
+    const questionImagePaths = [];
+    for (let imageIndex = 0; imageIndex < questionImages.length; imageIndex++) {
+      const stored = await storeImage(questionImages[imageIndex], questionNumber, `question-${imageIndex + 1}`);
+      if (stored.path) questionImagePaths.push(stored.path);
+      if (stored.issue) localIssues.push(stored.issue);
+    }
     const questionImage = questionImagePaths[0] || null;
-    // if (questionImages.length > 1) {
-    //   localIssues.push(`Question contains ${questionImages.length} images; the current PYPA question format supports one question image`);
-    // } else if (questionImages.length === 1) {
-    //   const stored = await storeImage(questionImages[0], questionNumber, "question");
-    //   questionImage = stored.path;
-    //   if (stored.issue) localIssues.push(stored.issue);
-    // }
 
     const options = [];
     const optionHtml = [];
@@ -346,7 +296,7 @@ export async function parseTcsIonResponseSheet(htmlText, paperId, imageOrigin = 
         continue;
       }
       const optionText = getCellTextWithoutImages(optionRow, { removeOptionNumber: true });
-      const optionHtmlPart = getCellQuestionHtml(optionRow, { removeOptionNumber: true });
+      const optionHtmlPart = getCellQuestionHtml(optionRow, { removeOptionNumber: true, token: "OPTION" });
       const optionImages = getNonMarkerImages(optionRow);
       if (optionImages.length > 1) {
         localIssues.push(`Option ${optionIndex + 1} contains multiple images; the current PYPA option format supports one image`);
@@ -424,17 +374,20 @@ export async function parseTcsIonResponseSheet(htmlText, paperId, imageOrigin = 
       correctAnswerIndex: correctAnswerIndex >= 0 ? correctAnswerIndex : null,
       correctAnswer: correctAnswerIndex >= 0 ? options[correctAnswerIndex] || "" : "",
       comprehension: comprehensionText,
+      comprehensionHtml,
+      comprehensionImages: comprehensionImagePaths,
       questionImage,
       questionImages: questionImagePaths,
       questionImageNotRequired: questionImagePaths.length === 0,
       notes: "",
+      starred: false,
       // A green rightAns marker is the response sheet's official answer key.
       answerValidation: correctAnswerIndex >= 0 ? "source-key-verified" : "source-key-unverified",
       verified: correctAnswerIndex >= 0,
       visualReviewNeeded: localIssues.length > 0,
       practiceReady:
         localIssues.length === 0 &&
-        Boolean(question || questionImagePaths.length > 0) &&
+        Boolean(question || questionHtml || questionImagePaths.length > 0 || comprehensionImagePaths.length > 0) &&
         options.length === 4 &&
         options.every(Boolean) &&
         correctAnswerIndex >= 0,
