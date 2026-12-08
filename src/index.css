@@ -775,6 +775,35 @@ select {
   padding: 0 8px;
   color: var(--muted);
   font-size: 0.78rem;
+  display: grid;
+  gap: 6px;
+}
+.sidebar-foot p {
+  margin: 0;
+}
+.share-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--brand);
+  font-weight: 600;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.share-link:hover {
+  text-decoration: underline;
+}
+.topbar-brand {
+  display: flex;
+  align-items: center;
+}
+/* Hide header share link on desktop when sidebar footer is visible */
+.topbar .share-link {
+  display: none;
 }
 .brand {
   display: flex;
@@ -2478,9 +2507,14 @@ i.pal-answered-marked {
     background: var(--surface);
     border-bottom: 1px solid var(--line);
   }
+  /* Show header share link on mobile when sidebar is hidden */
+  .topbar .share-link {
+    display: inline-flex;
+  }
   .topbar .brand-name small {
     display: none;
   }
+
   .tabbar {
     position: fixed;
     z-index: 30;
