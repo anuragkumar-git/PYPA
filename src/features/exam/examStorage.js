@@ -35,7 +35,8 @@ export function clearActiveExam() {
 export function describeActiveExam(saved) {
   if (!saved) return null;
   const answers = Object.values(saved.answers || {});
-  const now = Date.now();
+  // Time away does not count, so measure what is left at the moment the exam was paused.
+  const now = Math.min(Date.now(), Number(saved.pausedAt) || Number(saved.lastTickAt) || Date.now());
   const section = (saved.sections || []).find((s) => s.deadline && s.deadline > now && !s.locked);
   const deadline = saved.config?.sectionalTiming ? section?.deadline : saved.overallDeadline;
   return {

@@ -228,6 +228,28 @@ export default function ExamExperience({
             : restoredQuestions[0].id,
           answers: { ...(savedExam.answers || {}) },
         };
+        // Time away is not exam time: push every absolute deadline (and the start) forward by the
+        // length of the pause. It ran from `pausedAt` (explicit pause / page hide) or, after a crash
+        // or killed tab, from the last one-second heartbeat.
+        if (restored.status === "running") {
+          const resumedAt = Date.now();
+          const frozenAt =
+            Number(restored.pausedAt) ||
+            Number(restored.lastTickAt) ||
+            resumedAt;
+          const away = Math.max(0, resumedAt - frozenAt);
+          const shift = (t) =>
+            Number.isFinite(Number(t)) && t ? Number(t) + away : t;
+          restored.startedAt = shift(restored.startedAt);
+          restored.overallDeadline = shift(restored.overallDeadline);
+          restored.sections = (restored.sections || []).map((section) => ({
+            ...section,
+            startedAt: shift(section.startedAt),
+            deadline: shift(section.deadline),
+          }));
+          restored.pausedAt = null;
+          restored.lastTickAt = resumedAt;
+        }
         // Do not count time while the app was closed or the exam was suspended.
         const restoredActiveId = restored.currentQuestionId;
         if (restored.answers[restoredActiveId]) {
@@ -421,28 +443,30 @@ export default function ExamExperience({
       setNow(tickAt);
       // Persist active-question time at one-second granularity. Besides making
       // timing accurate across revisits, this limits crash/reload loss to ~1s.
-      if (!document.hidden) {
-        setExam((prev) => {
-          if (!prev || prev.status !== "running") return prev;
-          const activeId = prev.currentQuestionId;
-          const answer = prev.answers[activeId];
-          if (!answer?.activeSince) return prev;
-          const elapsed = Math.max(0, tickAt - Number(answer.activeSince));
-          if (!elapsed) return prev;
-          return {
-            ...prev,
-            answers: {
-              ...prev.answers,
-              [activeId]: {
-                ...answer,
-                timeSpentMs:
-                  Math.max(0, Number(answer.timeSpentMs) || 0) + elapsed,
-                activeSince: tickAt,
-              },
+      // lastTickAt is the heartbeat the resume logic falls back on if the tab was killed without a pause.
+      setExam((prev) => {
+        if (!prev || prev.status !== "running") return prev;
+        const activeId = prev.currentQuestionId;
+        const answer = prev.answers[activeId];
+        if (document.hidden || !answer?.activeSince)
+          return { ...prev, lastTickAt: tickAt, pausedAt: null };
+        const elapsed = Math.max(0, tickAt - Number(answer.activeSince));
+        if (!elapsed) return { ...prev, lastTickAt: tickAt, pausedAt: null };
+        return {
+          ...prev,
+          lastTickAt: tickAt,
+          pausedAt: null, // still running, so any earlier pause marker is stale
+          answers: {
+            ...prev.answers,
+            [activeId]: {
+              ...answer,
+              timeSpentMs:
+                Math.max(0, Number(answer.timeSpentMs) || 0) + elapsed,
+              activeSince: tickAt,
             },
-          };
-        });
-      }
+          },
+        };
+      });
     }, 1000);
     return () => window.clearInterval(id);
   }, [exam?.status]);
@@ -502,10 +526,11 @@ export default function ExamExperience({
       const at = Date.now();
       const paused = {
         ...current,
+        pausedAt: at,
         answers: stopQuestionClock(
           current.answers,
           current.currentQuestionId,
-          at,
+          current.currentQuestionId ? at : at,
         ),
       };
       persistActiveExam(paused);
@@ -1039,6 +1064,7 @@ export default function ExamExperience({
       const at = Date.now();
       const paused = {
         ...exam,
+        pausedAt: at, // the exam clock is frozen from here until it is resumed
         answers: stopQuestionClock(exam.answers, exam.currentQuestionId, at),
       };
       persistActiveExam(paused);
