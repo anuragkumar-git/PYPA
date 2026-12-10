@@ -1,5 +1,9 @@
 import { useId } from "react";
 import { Search, X } from "./icons.js";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
 
 export function Field({ label, hint, error, required, children, className = "" }) {
   const id = useId();
@@ -14,6 +18,21 @@ export function Field({ label, hint, error, required, children, className = "" }
       {typeof children === "function" ? children(id) : children}
       {error ? <p className="field-error" role="alert">{error}</p> : hint ? <p className="field-hint">{hint}</p> : null}
     </div>
+  );
+}
+
+// Renders Markdown, GitHub Flavored Markdown and LaTeX.
+// Do not add rehype-raw: user-authored HTML should remain disabled.
+export function NotesPreview({ value = ""}) {
+  if (!value?.trim()) return null;
+
+  return (
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex]}
+      >
+        {String(value)}
+      </ReactMarkdown>
   );
 }
 

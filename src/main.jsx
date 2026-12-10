@@ -5,6 +5,7 @@ import App from "./App.jsx";
 import { FeedbackProvider } from "./ui/Feedback.jsx";
 import "./index.css";
 import "./pdfImport/PaperImport.css";
+import "katex/dist/katex.min.css";
 
 // Announce service-worker events to the app; it shows them as toasts instead of blocking dialogs.
 const updateSW = registerSW({

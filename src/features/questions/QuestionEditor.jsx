@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Modal from "../../ui/Modal.jsx";
-import { Field } from "../../ui/Primitives.jsx";
+import { Field, NotesPreview } from "../../ui/Primitives.jsx";
 import { useConfirm, useToast } from "../../ui/Feedback.jsx";
 import { AlertTriangle, ImageIcon, Plus, Trash2 } from "../../ui/icons.js";
 import RichTextField from "../../components/RichTextField.jsx";
 import StoredImage from "../../components/StoredImage.jsx";
 import { useLibrary } from "../../state/LibraryContext.jsx";
 import { IMAGE_ACCEPT, LABELS } from "../../lib/constants.js";
-import { hasRichFormatting, htmlToText, textToHtml } from "../../lib/richText.js";
+import {
+  hasRichFormatting,
+  htmlToText,
+  textToHtml,
+} from "../../lib/richText.js";
 import { newImagePath, validateImageFile } from "../../lib/images.js";
 import {
   isImagePath,
@@ -21,7 +25,10 @@ import {
 const slot = (path) => ({ key: path, path, blob: null, preview: null });
 
 const optionDraft = (text, optionHtml, imageSource) => {
-  const html = (optionHtml || "").replace(/\[\[QUESTION_IMAGE_(\d+)\]\]/g, "[[OPTION_IMAGE_$1]]");
+  const html = (optionHtml || "").replace(
+    /\[\[QUESTION_IMAGE_(\d+)\]\]/g,
+    "[[OPTION_IMAGE_$1]]",
+  );
   const imageOnly = !optionHtml && isImagePath(text);
   return {
     html: html || (imageOnly ? "" : textToHtml(text)),
@@ -39,8 +46,19 @@ const emptyGu = () => ({
 /** Draft of a stored translation (same field names as a question, see lib/language.js). */
 const guDraft = (t) => ({
   stemHtml: t.questionHtml || textToHtml(t.question),
-  stemImages: (t.questionImages?.length ? t.questionImages : t.questionImage ? [t.questionImage] : []).map(slot),
-  options: LABELS.map((_, i) => optionDraft(t.options?.[i] || "", t.optionHtml?.[i], t.optionImageSources?.[i])),
+  stemImages: (t.questionImages?.length
+    ? t.questionImages
+    : t.questionImage
+      ? [t.questionImage]
+      : []
+  ).map(slot),
+  options: LABELS.map((_, i) =>
+    optionDraft(
+      t.options?.[i] || "",
+      t.optionHtml?.[i],
+      t.optionImageSources?.[i],
+    ),
+  ),
   snapshot: Boolean(t.hasQuestionSnapshot),
 });
 
@@ -70,12 +88,25 @@ function initialDraft(question, nextNumber, defaults) {
     subject: q.subject || "",
     topic: q.topic || "",
     stemHtml: q.questionHtml || textToHtml(q.question),
-    stemImages: (q.questionImages?.length ? q.questionImages : q.questionImage ? [q.questionImage] : []).map(slot),
+    stemImages: (q.questionImages?.length
+      ? q.questionImages
+      : q.questionImage
+        ? [q.questionImage]
+        : []
+    ).map(slot),
     passageHtml: q.comprehensionHtml || textToHtml(q.comprehension),
     passageImages: (q.comprehensionImages || []).map(slot),
-    options: LABELS.map((_, i) => optionDraft(q.options?.[i] || "", q.optionHtml?.[i], q.optionImageSources?.[i])),
+    options: LABELS.map((_, i) =>
+      optionDraft(
+        q.options?.[i] || "",
+        q.optionHtml?.[i],
+        q.optionImageSources?.[i],
+      ),
+    ),
     gu: q.translations?.gu ? guDraft(q.translations.gu) : null,
-    correct: Number.isInteger(q.correctAnswerIndex) ? q.correctAnswerIndex : null,
+    correct: Number.isInteger(q.correctAnswerIndex)
+      ? q.correctAnswerIndex
+      : null,
     notes: q.notes || "",
     reviewed: false,
     snapshot: Boolean(q.source?.hasQuestionSnapshot),
@@ -92,7 +123,14 @@ function SlotThumb({ paperId, item }) {
   );
 }
 
-function ImageStrip({ paperId, slots, onAdd, onRemove, onPlace, addLabel = "Add image" }) {
+function ImageStrip({
+  paperId,
+  slots,
+  onAdd,
+  onRemove,
+  onPlace,
+  addLabel = "Add image",
+}) {
   const inputRef = useRef(null);
   return (
     <div className="image-strip">
@@ -103,11 +141,19 @@ function ImageStrip({ paperId, slots, onAdd, onRemove, onPlace, addLabel = "Add 
             <span>Image {index + 1}</span>
             <span className="thumb-actions">
               {onPlace && (
-                <button type="button" className="link-btn" onClick={() => onPlace(index)}>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => onPlace(index)}
+                >
                   Place in text
                 </button>
               )}
-              <button type="button" className="link-btn danger" onClick={() => onRemove(index)}>
+              <button
+                type="button"
+                className="link-btn danger"
+                onClick={() => onRemove(index)}
+              >
                 Remove
               </button>
             </span>
@@ -125,22 +171,42 @@ function ImageStrip({ paperId, slots, onAdd, onRemove, onPlace, addLabel = "Add 
           event.target.value = "";
         }}
       />
-      <button type="button" className="btn btn-quiet" onClick={() => inputRef.current?.click()}>
+      <button
+        type="button"
+        className="btn btn-quiet"
+        onClick={() => inputRef.current?.click()}
+      >
         <ImageIcon size={15} /> {addLabel}
       </button>
     </div>
   );
 }
 
-function CategorySelect({ label, value, newValue, onChange, onNewChange, options, emptyLabel, disabled }) {
+function CategorySelect({
+  label,
+  value,
+  newValue,
+  onChange,
+  onNewChange,
+  options,
+  emptyLabel,
+  disabled,
+}) {
   return (
     <Field label={label}>
       {(id) => (
         <>
-          <select id={id} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
+          <select
+            id={id}
+            value={value}
+            disabled={disabled}
+            onChange={(event) => onChange(event.target.value)}
+          >
             <option value="">{emptyLabel}</option>
             {options.map((name) => (
-              <option key={name} value={name}>{name}</option>
+              <option key={name} value={name}>
+                {name}
+              </option>
             ))}
             <option value="__new__">+ Create new…</option>
           </select>
@@ -167,7 +233,13 @@ function CategorySelect({ label, value, newValue, onChange, onNewChange, options
  * Create / edit a question. One form for both, writing the same canonical schema the
  * importers produce, so a hand-made question renders exactly like an imported one.
  */
-export default function QuestionEditor({ paperId, question = null, defaults = {}, onClose, onSaved }) {
+export default function QuestionEditor({
+  paperId,
+  question = null,
+  defaults = {},
+  onClose,
+  onSaved,
+}) {
   const library = useLibrary();
   const toast = useToast();
   const confirm = useConfirm();
@@ -181,7 +253,9 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
   );
 
   const [formKey, setFormKey] = useState(0);
-  const [draft, setDraft] = useState(() => initialDraft(question, suggestedNumber, defaults));
+  const [draft, setDraft] = useState(() =>
+    initialDraft(question, suggestedNumber, defaults),
+  );
   const [newSubject, setNewSubject] = useState("");
   const [newTopic, setNewTopic] = useState("");
   const [errors, setErrors] = useState({});
@@ -195,7 +269,9 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
     passage: draft.passageHtml,
     options: draft.options.map((o) => o.html),
     guStem: draft.gu?.stemHtml || "",
-    guOptions: draft.gu ? draft.gu.options.map((o) => o.html) : LABELS.map(() => ""),
+    guOptions: draft.gu
+      ? draft.gu.options.map((o) => o.html)
+      : LABELS.map(() => ""),
   });
   const stemRef = useRef(null);
   const guStemRef = useRef(null);
@@ -214,8 +290,10 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
     setDirty(true);
   };
 
-  const resolvedSubject = draft.subject === "__new__" ? newSubject.trim() : draft.subject;
-  const resolvedTopic = draft.topic === "__new__" ? newTopic.trim() : draft.topic;
+  const resolvedSubject =
+    draft.subject === "__new__" ? newSubject.trim() : draft.subject;
+  const resolvedTopic =
+    draft.topic === "__new__" ? newTopic.trim() : draft.topic;
   const topicOptions = library.topicsBySubject.get(resolvedSubject) || [];
 
   /* ---- images ---- */
@@ -282,7 +360,8 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
   const removeGu = async () => {
     const ok = await confirm({
       title: "Remove Gujarati version?",
-      message: "The Gujarati text and images of this question will be deleted when you save. The English question is not affected.",
+      message:
+        "The Gujarati text and images of this question will be deleted when you save. The English question is not affected.",
       confirmLabel: "Remove",
       tone: "danger",
     });
@@ -295,7 +374,8 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
   };
   const addGuImages = (files) => {
     const created = makeSlots(files, "guq");
-    if (created.length) patchGu({ stemImages: [...draft.gu.stemImages, ...created] });
+    if (created.length)
+      patchGu({ stemImages: [...draft.gu.stemImages, ...created] });
   };
   const removeGuImage = (index) => {
     dropPreview(draft.gu.stemImages[index]);
@@ -338,23 +418,34 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
     if (optionErrors.some(Boolean)) found.options = optionErrors;
     if (draft.gu) {
       if (!htmlToText(html.current.guStem) && !draft.gu.stemImages.length) {
-        found.guStem = "Add the Gujarati question text or an image, or remove the Gujarati version.";
+        found.guStem =
+          "Add the Gujarati question text or an image, or remove the Gujarati version.";
       }
       const guErrors = LABELS.map((_, i) =>
-        htmlToText(html.current.guOptions[i]) || draft.gu.options[i].image ? "" : "This option is empty.",
+        htmlToText(html.current.guOptions[i]) || draft.gu.options[i].image
+          ? ""
+          : "This option is empty.",
       );
       if (guErrors.some(Boolean)) found.guOptions = guErrors;
     }
     if (draft.correct === null) found.correct = "Select the correct option.";
     const number = Number(draft.number);
-    if (!Number.isInteger(number) || number < 1) found.number = "Use a whole number from 1.";
+    if (!Number.isInteger(number) || number < 1)
+      found.number = "Use a whole number from 1.";
     else if (
-      library.questions.some((q) => q.paperId === paperId && q.questionNumber === number && q.id !== question?.id)
+      library.questions.some(
+        (q) =>
+          q.paperId === paperId &&
+          q.questionNumber === number &&
+          q.id !== question?.id,
+      )
     ) {
       found.number = `Q${number} already exists in this paper.`;
     }
-    if (draft.subject === "__new__" && !newSubject.trim()) found.subject = "Enter a subject name.";
-    if (draft.topic === "__new__" && !newTopic.trim()) found.topic = "Enter a topic name.";
+    if (draft.subject === "__new__" && !newSubject.trim())
+      found.subject = "Enter a subject name.";
+    if (draft.topic === "__new__" && !newTopic.trim())
+      found.topic = "Enter a topic name.";
     return found;
   };
 
@@ -385,7 +476,10 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
       });
       return out;
     };
-    const { options, optionHtml, optionImageSources } = buildOptions(html.current.options, draft.options);
+    const { options, optionHtml, optionImageSources } = buildOptions(
+      html.current.options,
+      draft.options,
+    );
 
     const translations = { ...(question?.translations || {}) };
     if (draft.gu && draft.lang !== "gu") {
@@ -432,7 +526,10 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
       correctAnswerIndex: draft.correct,
       correctAnswer: "",
       notes: draft.notes.trim(),
-      source: { ...(question?.source || { provider: "manual" }), hasQuestionSnapshot: draft.snapshot },
+      source: {
+        ...(question?.source || { provider: "manual" }),
+        hasQuestionSnapshot: draft.snapshot,
+      },
       answerValidation: question?.answerValidation || "manual",
     };
   };
@@ -447,22 +544,43 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
     }
     setSaving(true);
     try {
-      const normalized = normalizeQuestion(buildRecord(), 0, { keepFlags: !draft.reviewed });
+      const normalized = normalizeQuestion(buildRecord(), 0, {
+        keepFlags: !draft.reviewed,
+      });
       const entries = [
         ...draft.stemImages,
         ...draft.passageImages,
         ...draft.options.map((o) => o.image).filter(Boolean),
-        ...(draft.gu && draft.lang !== "gu" ? [...draft.gu.stemImages, ...draft.gu.options.map((o) => o.image).filter(Boolean)] : []),
+        ...(draft.gu && draft.lang !== "gu"
+          ? [
+              ...draft.gu.stemImages,
+              ...draft.gu.options.map((o) => o.image).filter(Boolean),
+            ]
+          : []),
       ]
         .filter((s) => s.blob)
         .map((s) => ({ path: s.path, blob: s.blob }));
       const saved = await library.saveQuestion(normalized, entries);
-      toast.success(isNew ? `Question ${saved.questionNumber} added.` : `Question ${saved.questionNumber} saved.`);
+      toast.success(
+        isNew
+          ? `Question ${saved.questionNumber} added.`
+          : `Question ${saved.questionNumber} saved.`,
+      );
       if (addAnother) {
         previews.current.forEach((url) => URL.revokeObjectURL(url));
         previews.current.clear();
-        const next = initialDraft(null, saved.questionNumber + 1, { subject: saved.subject, topic: saved.topic, lang: saved.lang });
-        html.current = { stem: "", passage: "", options: next.options.map(() => ""), guStem: "", guOptions: LABELS.map(() => "") };
+        const next = initialDraft(null, saved.questionNumber + 1, {
+          subject: saved.subject,
+          topic: saved.topic,
+          lang: saved.lang,
+        });
+        html.current = {
+          stem: "",
+          passage: "",
+          options: next.options.map(() => ""),
+          guStem: "",
+          guOptions: LABELS.map(() => ""),
+        };
         setDraft(next);
         setNewSubject("");
         setNewTopic("");
@@ -496,25 +614,51 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
     onClose();
   };
 
-  const flagged = Boolean(question && (question.visualReviewNeeded || question.practiceReady === false));
+  const flagged = Boolean(
+    question &&
+    (question.visualReviewNeeded || question.practiceReady === false),
+  );
   const errorCount = Object.keys(errors).length;
 
   return (
     <Modal
       size="xl"
-      title={isNew ? "Add question" : `Edit question ${question.questionNumber}`}
-      description={isNew ? "Questions are saved to this paper in the same format imported ones use." : undefined}
+      title={
+        isNew ? "Add question" : `Edit question ${question.questionNumber}`
+      }
+      description={
+        isNew
+          ? "Questions are saved to this paper in the same format imported ones use."
+          : undefined
+      }
       onClose={requestClose}
       dismissible={!saving}
       footer={
         <>
-          <button type="button" className="btn" onClick={requestClose} disabled={saving}>Cancel</button>
+          <button
+            type="button"
+            className="btn"
+            onClick={requestClose}
+            disabled={saving}
+          >
+            Cancel
+          </button>
           {isNew && (
-            <button type="button" className="btn" onClick={() => save(true)} disabled={saving}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => save(true)}
+              disabled={saving}
+            >
               <Plus size={15} /> Save &amp; add another
             </button>
           )}
-          <button type="button" className="btn btn-primary" onClick={() => save(false)} disabled={saving}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => save(false)}
+            disabled={saving}
+          >
             {saving ? "Saving…" : isNew ? "Add question" : "Save changes"}
           </button>
         </>
@@ -523,7 +667,8 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
       <div className="editor" key={formKey}>
         {submitted && errorCount > 0 && (
           <div className="callout callout-danger" role="alert">
-            <AlertTriangle size={16} /> {errorCount} field{errorCount > 1 ? "s need" : " needs"} attention.
+            <AlertTriangle size={16} /> {errorCount} field
+            {errorCount > 1 ? "s need" : " needs"} attention.
           </div>
         )}
 
@@ -531,13 +676,25 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
           <div className="callout callout-warn">
             <AlertTriangle size={16} />
             <div>
-              <strong>This question is excluded from exams until it is reviewed.</strong>
+              <strong>
+                This question is excluded from exams until it is reviewed.
+              </strong>
               {question.reviewReasons?.length > 0 && (
-                <ul>{question.reviewReasons.slice(0, 5).map((r) => <li key={r}>{r}</li>)}</ul>
+                <ul>
+                  {question.reviewReasons.slice(0, 5).map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
               )}
               <label className="check-row">
-                <input type="checkbox" checked={draft.reviewed} onChange={(e) => patch({ reviewed: e.target.checked })} />
-                <span>I have checked the text, options and answer — mark it ready</span>
+                <input
+                  type="checkbox"
+                  checked={draft.reviewed}
+                  onChange={(e) => patch({ reviewed: e.target.checked })}
+                />
+                <span>
+                  I have checked the text, options and answer — mark it ready
+                </span>
               </label>
             </div>
           </div>
@@ -546,8 +703,14 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
         <section className="editor-grid">
           <Field label="Question no." error={errors.number} required>
             {(id) => (
-              <input id={id} type="number" min="1" inputMode="numeric" value={draft.number}
-                onChange={(e) => patch({ number: e.target.value })} />
+              <input
+                id={id}
+                type="number"
+                min="1"
+                inputMode="numeric"
+                value={draft.number}
+                onChange={(e) => patch({ number: e.target.value })}
+              />
             )}
           </Field>
           <div>
@@ -558,7 +721,10 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
               options={library.subjects}
               emptyLabel="Unclassified"
               onChange={(value) => patch({ subject: value, topic: "" })}
-              onNewChange={(v) => { setNewSubject(v); setDirty(true); }}
+              onNewChange={(v) => {
+                setNewSubject(v);
+                setDirty(true);
+              }}
             />
             {errors.subject && <p className="field-error">{errors.subject}</p>}
           </div>
@@ -571,7 +737,10 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
               emptyLabel="No topic"
               disabled={!resolvedSubject}
               onChange={(value) => patch({ topic: value })}
-              onNewChange={(v) => { setNewTopic(v); setDirty(true); }}
+              onNewChange={(v) => {
+                setNewTopic(v);
+                setDirty(true);
+              }}
             />
             {errors.topic && <p className="field-error">{errors.topic}</p>}
           </div>
@@ -581,10 +750,19 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
           <h3>Question</h3>
           <Field
             label="Question language"
-            hint={draft.gu ? "Remove the Gujarati version below to change the language." : "Gujarati-only questions have no separate translation."}
+            hint={
+              draft.gu
+                ? "Remove the Gujarati version below to change the language."
+                : "Gujarati-only questions have no separate translation."
+            }
           >
             {(id) => (
-              <select id={id} value={draft.lang} disabled={Boolean(draft.gu)} onChange={(e) => patch({ lang: e.target.value })}>
+              <select
+                id={id}
+                value={draft.lang}
+                disabled={Boolean(draft.gu)}
+                onChange={(e) => patch({ lang: e.target.value })}
+              >
                 <option value="en">English</option>
                 <option value="gu">ગુજરાતી (Gujarati)</option>
               </select>
@@ -592,8 +770,14 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
           </Field>
           {question?.source?.hasQuestionSnapshot && (
             <label className="check-row">
-              <input type="checkbox" checked={draft.snapshot} onChange={(e) => patch({ snapshot: e.target.checked })} />
-              <span>Show the original PDF snapshot instead of the text below</span>
+              <input
+                type="checkbox"
+                checked={draft.snapshot}
+                onChange={(e) => patch({ snapshot: e.target.checked })}
+              />
+              <span>
+                Show the original PDF snapshot instead of the text below
+              </span>
             </label>
           )}
           <RichTextField
@@ -603,7 +787,10 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
             initialHtml={draft.stemHtml}
             invalid={Boolean(errors.stem)}
             placeholder="Type the question. Use x² / x₂ for powers and indices."
-            onChange={(value) => { html.current.stem = value; patch({}); }}
+            onChange={(value) => {
+              html.current.stem = value;
+              patch({});
+            }}
           />
           {errors.stem && <p className="field-error">{errors.stem}</p>}
           <ImageStrip
@@ -614,7 +801,10 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
             onPlace={(index) => stemRef.current?.insertImage(index)}
             addLabel="Add figure"
           />
-          <details className="disclosure" open={Boolean(draft.passageHtml || draft.passageImages.length)}>
+          <details
+            className="disclosure"
+            open={Boolean(draft.passageHtml || draft.passageImages.length)}
+          >
             <summary>Passage / comprehension (optional)</summary>
             <RichTextField
               ref={passageRef}
@@ -622,7 +812,10 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
               label="Passage"
               initialHtml={draft.passageHtml}
               placeholder="Shared passage that several questions refer to"
-              onChange={(value) => { html.current.passage = value; patch({}); }}
+              onChange={(value) => {
+                html.current.passage = value;
+                patch({});
+              }}
             />
             <ImageStrip
               paperId={paperId}
@@ -637,14 +830,28 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
 
         <section className="editor-section">
           <h3>Options</h3>
-          <p className="muted small">Select the radio button beside the correct option.</p>
+          <p className="muted small">
+            Select the radio button beside the correct option.
+          </p>
           {errors.correct && <p className="field-error">{errors.correct}</p>}
-          <div className="option-editors" role="radiogroup" aria-label="Correct option">
+          <div
+            className="option-editors"
+            role="radiogroup"
+            aria-label="Correct option"
+          >
             {LABELS.map((label, i) => (
-              <div className={`option-editor ${draft.correct === i ? "is-correct" : ""}`} key={label}>
+              <div
+                className={`option-editor ${draft.correct === i ? "is-correct" : ""}`}
+                key={label}
+              >
                 <label className="option-pick">
-                  <input type="radio" name="correct" checked={draft.correct === i}
-                    onChange={() => patch({ correct: i })} aria-label={`Option ${label} is correct`} />
+                  <input
+                    type="radio"
+                    name="correct"
+                    checked={draft.correct === i}
+                    onChange={() => patch({ correct: i })}
+                    aria-label={`Option ${label} is correct`}
+                  />
                   <span className="opt-label">{label}</span>
                 </label>
                 <div className="option-fields">
@@ -656,22 +863,41 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
                     initialHtml={draft.options[i].html}
                     invalid={Boolean(errors.options?.[i])}
                     placeholder={`Option ${label}`}
-                    onChange={(value) => { html.current.options[i] = value; patch({}); }}
+                    onChange={(value) => {
+                      html.current.options[i] = value;
+                      patch({});
+                    }}
                   />
-                  {errors.options?.[i] && <p className="field-error">{errors.options[i]}</p>}
+                  {errors.options?.[i] && (
+                    <p className="field-error">{errors.options[i]}</p>
+                  )}
                   <div className="option-image">
                     {draft.options[i].image ? (
                       <>
-                        <SlotThumb paperId={paperId} item={draft.options[i].image} />
-                        <button type="button" className="link-btn danger" onClick={() => clearOptionImage(i)}>
+                        <SlotThumb
+                          paperId={paperId}
+                          item={draft.options[i].image}
+                        />
+                        <button
+                          type="button"
+                          className="link-btn danger"
+                          onClick={() => clearOptionImage(i)}
+                        >
                           <Trash2 size={13} /> Remove image
                         </button>
                       </>
                     ) : (
                       <label className="link-btn">
                         <ImageIcon size={14} /> Add image
-                        <input type="file" hidden accept={IMAGE_ACCEPT}
-                          onChange={(e) => { setOptionImage(i, Array.from(e.target.files || [])); e.target.value = ""; }} />
+                        <input
+                          type="file"
+                          hidden
+                          accept={IMAGE_ACCEPT}
+                          onChange={(e) => {
+                            setOptionImage(i, Array.from(e.target.files || []));
+                            e.target.value = "";
+                          }}
+                        />
                       </label>
                     )}
                   </div>
@@ -683,11 +909,20 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
 
         {draft.lang !== "gu" && (
           <section className="editor-section">
-            <h3>Gujarati version <span className="muted small">(optional)</span></h3>
+            <h3>
+              Gujarati version <span className="muted small">(optional)</span>
+            </h3>
             {!draft.gu ? (
               <>
-                <p className="muted small">Add a Gujarati question and options to make this a bilingual question. The correct option is shared.</p>
-                <button type="button" className="btn btn-quiet" onClick={enableGu}>
+                <p className="muted small">
+                  Add a Gujarati question and options to make this a bilingual
+                  question. The correct option is shared.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-quiet"
+                  onClick={enableGu}
+                >
                   <Plus size={15} /> Add Gujarati version
                 </button>
               </>
@@ -695,8 +930,15 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
               <>
                 {question?.translations?.gu?.hasQuestionSnapshot && (
                   <label className="check-row">
-                    <input type="checkbox" checked={draft.gu.snapshot} onChange={(e) => patchGu({ snapshot: e.target.checked })} />
-                    <span>Show the original PDF snapshot instead of the Gujarati text below</span>
+                    <input
+                      type="checkbox"
+                      checked={draft.gu.snapshot}
+                      onChange={(e) => patchGu({ snapshot: e.target.checked })}
+                    />
+                    <span>
+                      Show the original PDF snapshot instead of the Gujarati
+                      text below
+                    </span>
                   </label>
                 )}
                 <RichTextField
@@ -706,9 +948,14 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
                   initialHtml={draft.gu.stemHtml}
                   invalid={Boolean(errors.guStem)}
                   placeholder="ગુજરાતીમાં પ્રશ્ન લખો"
-                  onChange={(value) => { html.current.guStem = value; patch({}); }}
+                  onChange={(value) => {
+                    html.current.guStem = value;
+                    patch({});
+                  }}
                 />
-                {errors.guStem && <p className="field-error">{errors.guStem}</p>}
+                {errors.guStem && (
+                  <p className="field-error">{errors.guStem}</p>
+                )}
                 <ImageStrip
                   paperId={paperId}
                   slots={draft.gu.stemImages}
@@ -719,8 +966,13 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
                 />
                 <div className="option-editors">
                   {LABELS.map((label, i) => (
-                    <div className={`option-editor ${draft.correct === i ? "is-correct" : ""}`} key={label}>
-                      <span className="option-pick"><span className="opt-label">{label}</span></span>
+                    <div
+                      className={`option-editor ${draft.correct === i ? "is-correct" : ""}`}
+                      key={label}
+                    >
+                      <span className="option-pick">
+                        <span className="opt-label">{label}</span>
+                      </span>
                       <div className="option-fields">
                         <RichTextField
                           ref={(el) => (guOptionRefs.current[i] = el)}
@@ -730,22 +982,44 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
                           initialHtml={draft.gu.options[i].html}
                           invalid={Boolean(errors.guOptions?.[i])}
                           placeholder={`વિકલ્પ ${label}`}
-                          onChange={(value) => { html.current.guOptions[i] = value; patch({}); }}
+                          onChange={(value) => {
+                            html.current.guOptions[i] = value;
+                            patch({});
+                          }}
                         />
-                        {errors.guOptions?.[i] && <p className="field-error">{errors.guOptions[i]}</p>}
+                        {errors.guOptions?.[i] && (
+                          <p className="field-error">{errors.guOptions[i]}</p>
+                        )}
                         <div className="option-image">
                           {draft.gu.options[i].image ? (
                             <>
-                              <SlotThumb paperId={paperId} item={draft.gu.options[i].image} />
-                              <button type="button" className="link-btn danger" onClick={() => clearGuOptionImage(i)}>
+                              <SlotThumb
+                                paperId={paperId}
+                                item={draft.gu.options[i].image}
+                              />
+                              <button
+                                type="button"
+                                className="link-btn danger"
+                                onClick={() => clearGuOptionImage(i)}
+                              >
                                 <Trash2 size={13} /> Remove image
                               </button>
                             </>
                           ) : (
                             <label className="link-btn">
                               <ImageIcon size={14} /> Add image
-                              <input type="file" hidden accept={IMAGE_ACCEPT}
-                                onChange={(e) => { setGuOptionImage(i, Array.from(e.target.files || [])); e.target.value = ""; }} />
+                              <input
+                                type="file"
+                                hidden
+                                accept={IMAGE_ACCEPT}
+                                onChange={(e) => {
+                                  setGuOptionImage(
+                                    i,
+                                    Array.from(e.target.files || []),
+                                  );
+                                  e.target.value = "";
+                                }}
+                              />
                             </label>
                           )}
                         </div>
@@ -753,7 +1027,11 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
                     </div>
                   ))}
                 </div>
-                <button type="button" className="btn btn-quiet danger" onClick={removeGu}>
+                <button
+                  type="button"
+                  className="btn btn-quiet danger"
+                  onClick={removeGu}
+                >
                   <Trash2 size={14} /> Remove Gujarati version
                 </button>
               </>
@@ -762,10 +1040,19 @@ export default function QuestionEditor({ paperId, question = null, defaults = {}
         )}
 
         <section className="editor-section">
-          <Field label="Explanation / note" hint="Shown in exam review and in the question bank.">
+          <NotesPreview value={draft.notes} />
+          <Field
+            label="Explanation / note"
+            hint="Shown in exam review and in the question bank."
+          >
             {(id) => (
-              <textarea id={id} rows={3} value={draft.notes} onChange={(e) => patch({ notes: e.target.value })}
-                placeholder="Why the answer is correct, a shortcut, or a reminder…" />
+              <textarea
+                id={id}
+                rows={3}
+                value={draft.notes}
+                onChange={(e) => patch({ notes: e.target.value })}
+                placeholder="Why the answer is correct, a shortcut, or a reminder…"
+              />
             )}
           </Field>
         </section>

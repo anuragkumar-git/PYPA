@@ -3,6 +3,7 @@ import StoredImage from "./StoredImage.jsx";
 import { LABELS } from "../lib/constants.js";
 import { normalizeForCompare, sanitizeQuestionHtml } from "../lib/richText.js";
 import { isImagePath } from "../lib/schema.js";
+import { NotesPreview } from "../ui/Primitives.jsx";
 
 /**
  * The one place questions are rendered — the exam, exam review and the question bank all
@@ -295,7 +296,8 @@ export function Explanation({ question: q }) {
   return (
     <div className="q-explanation">
       <strong>Explanation / note</strong>
-      <p>{q.notes}</p>
+      {/* <p>{q.notes}</p> */}
+      <NotesPreview value={q.notes} />
     </div>
   );
 }
