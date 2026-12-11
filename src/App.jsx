@@ -363,6 +363,9 @@ function Shell() {
             onToggleStar={(question) =>
               library.toggleStar(question).catch(() => {})
             }
+            onSaveNote={(question, notes) =>
+              library.updateNotes(question, notes)
+            }
             onFixQuestions={(paperId) => {
               closeSession();
               navigate("papers", paperId, { status: "review" });

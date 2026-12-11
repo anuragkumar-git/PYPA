@@ -440,6 +440,12 @@ export async function setQuestionStarred(questionId, starred) {
   await db.questions.update(questionId, { starred: Boolean(starred) });
 }
 
+export async function setQuestionNotes(questionId, notes) {
+  const value = String(notes ?? "").trim();
+  await db.questions.update(questionId, { notes: value });
+  return value;
+}
+
 export async function getImageBlob(path, paperId) {
   const normalized = normalizeImagePath(path);
   if (!normalized || !paperId) return null;
@@ -527,8 +533,8 @@ export async function importPapers({
             ? [entry.paperId]
             : []
           : [...importedIds].filter((paperId) =>
-              newQuestions.some((q) => q.paperId === paperId && localImageRefs(q).includes(path)),
-            );
+            newQuestions.some((q) => q.paperId === paperId && localImageRefs(q).includes(path)),
+          );
         for (const paperId of targets) {
           await db.images.put({ paperId, path, blob: entry.blob, updatedAt: now });
           imageCount++;

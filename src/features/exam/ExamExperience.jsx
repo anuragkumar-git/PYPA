@@ -6,12 +6,13 @@ import {
   ChevronRight,
   Clock3,
   Flag,
+  Pencil,
   Play,
   Star,
   X,
 } from "../../ui/icons.js";
 import Modal from "../../ui/Modal.jsx";
-import { Field, Segmented } from "../../ui/Primitives.jsx";
+import { Field, NotesPreview, Segmented } from "../../ui/Primitives.jsx";
 import { useConfirm } from "../../ui/Feedback.jsx";
 import {
   Explanation,
@@ -129,6 +130,7 @@ export default function ExamExperience({
   onSavePaperSettings,
   onFixQuestions,
   onToggleStar,
+  onSaveNote,
   reviewAttempt = null,
   onClose,
 }) {
@@ -193,6 +195,9 @@ export default function ExamExperience({
   const [setupError, setSetupError] = useState("");
   const [attemptSaveError, setAttemptSaveError] = useState("");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [noteSaving, setNoteSaving] = useState(false);
   const [reviewOrigin, setReviewOrigin] = useState("analytics");
   const [timingMode, setTimingMode] = useState(() =>
     savedSettings.sections?.some((s) => asMinutes(s.durationMinutes) !== "")
@@ -450,22 +455,24 @@ export default function ExamExperience({
         const answer = prev.answers[activeId];
         if (document.hidden || !answer?.activeSince)
           return { ...prev, lastTickAt: tickAt, pausedAt: null };
-        const elapsed = Math.max(0, tickAt - Number(answer.activeSince));
-        if (!elapsed) return { ...prev, lastTickAt: tickAt, pausedAt: null };
-        return {
-          ...prev,
-          lastTickAt: tickAt,
-          pausedAt: null, // still running, so any earlier pause marker is stale
-          answers: {
-            ...prev.answers,
-            [activeId]: {
-              ...answer,
-              timeSpentMs:
-                Math.max(0, Number(answer.timeSpentMs) || 0) + elapsed,
-              activeSince: tickAt,
+        {
+          const elapsed = Math.max(0, tickAt - Number(answer.activeSince));
+          if (!elapsed) return { ...prev, lastTickAt: tickAt, pausedAt: null };
+          return {
+            ...prev,
+            lastTickAt: tickAt,
+            pausedAt: null, // still running, so any earlier pause marker is stale
+            answers: {
+              ...prev.answers,
+              [activeId]: {
+                ...answer,
+                timeSpentMs:
+                  Math.max(0, Number(answer.timeSpentMs) || 0) + elapsed,
+                activeSince: tickAt,
+              },
             },
-          },
-        };
+          };
+        }
       });
     }, 1000);
     return () => window.clearInterval(id);
@@ -530,7 +537,7 @@ export default function ExamExperience({
         answers: stopQuestionClock(
           current.answers,
           current.currentQuestionId,
-          current.currentQuestionId ? at : at,
+          at,
         ),
       };
       persistActiveExam(paused);
@@ -1166,6 +1173,31 @@ export default function ExamExperience({
   const currentStarred = currentQuestion
     ? Boolean(liveQuestions.get(currentQuestion.id)?.starred)
     : false;
+  // the note lives on the question in the bank, so read the live copy (the exam holds a snapshot)
+  const currentNote = currentQuestion
+    ? (liveQuestions.get(currentQuestion.id)?.notes ??
+      currentQuestion.notes ??
+      "")
+    : "";
+  const openNote = () => {
+    setNoteDraft(currentNote);
+    setNoteOpen(true);
+  };
+  const saveNote = async () => {
+    if (!currentQuestion || noteSaving) return;
+    setNoteSaving(true);
+    try {
+      await onSaveNote(
+        liveQuestions.get(currentQuestion.id) || currentQuestion,
+        noteDraft,
+      );
+      setNoteOpen(false);
+    } catch {
+      /* keep the dialog open so the text is not lost */
+    } finally {
+      setNoteSaving(false);
+    }
+  };
   const changeLanguage = (code) =>
     setExam((prev) => (prev ? { ...prev, language: code } : prev));
   const controlsLocked = Boolean(
@@ -1824,7 +1856,9 @@ export default function ExamExperience({
                           </ol>
                         </details>
                       )}
-                      <Explanation question={displayQuestion} />
+                      <Explanation
+                        question={{ ...displayQuestion, notes: currentNote }}
+                      />
                     </div>
                   );
                 })()}
@@ -1845,6 +1879,63 @@ export default function ExamExperience({
                     <Star size={15} />{" "}
                     {currentStarred ? "Starred" : "Star question"}
                   </button>
+                )}
+                {reviewMode && onSaveNote && currentQuestion && (
+                  <>
+                    <button
+                      type="button"
+                      className={`btn ${currentNote ? "btn-active" : ""}`}
+                      onClick={openNote}
+                    >
+                      <Pencil size={15} />{" "}
+                      {currentNote ? "Edit note" : "Add note"}
+                    </button>
+                    {noteOpen && (
+                      <Modal
+                        size="md"
+                        title={`Note · Question ${currentQuestion.questionNumber}`}
+                        onClose={() => setNoteOpen(false)}
+                        dismissible={!noteSaving}
+                        footer={
+                          <>
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => setNoteOpen(false)}
+                              disabled={noteSaving}
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              onClick={saveNote}
+                              disabled={noteSaving}
+                            >
+                              {noteSaving ? "Saving…" : "Save note"}
+                            </button>
+                          </>
+                        }
+                      >
+                        <NotesPreview value={noteDraft} />
+                        <Field
+                          label="Explanation / note"
+                          hint="Shown in exam review and in the question bank."
+                        >
+                          {(id) => (
+                            <textarea
+                              id={id}
+                              rows={4}
+                              data-autofocus
+                              value={noteDraft}
+                              onChange={(e) => setNoteDraft(e.target.value)}
+                              placeholder="Why the answer is correct, a shortcut, or a reminder…"
+                            />
+                          )}
+                        </Field>
+                      </Modal>
+                    )}
+                  </>
                 )}
                 {!reviewMode && (
                   <>

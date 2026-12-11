@@ -1,4 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   addCategory,
   createPaper,
@@ -13,19 +20,26 @@ import {
   loadLibrary,
   renameCategory,
   saveQuestionWithImages,
+  setQuestionNotes,
   setQuestionStarred,
   updatePaper,
   deleteAllData,
 } from "../db.js";
 import { invalidateImages } from "../lib/imageStore.js";
-import { isQuestionReady, paperTitle, sortByNumber, summariseQuestions } from "../lib/schema.js";
+import {
+  isQuestionReady,
+  paperTitle,
+  sortByNumber,
+  summariseQuestions,
+} from "../lib/schema.js";
 import { isBilingual, paperLanguages } from "../lib/language.js";
 
 const LibraryContext = createContext(null);
 
 export function useLibrary() {
   const value = useContext(LibraryContext);
-  if (!value) throw new Error("useLibrary must be used inside <LibraryProvider>.");
+  if (!value)
+    throw new Error("useLibrary must be used inside <LibraryProvider>.");
   return value;
 }
 
@@ -56,7 +70,11 @@ export function LibraryProvider({ children, onMigrated }) {
         setStatus({ ready: true, error: "" });
         if (migration.migrated) onMigrated?.(migration.migrated);
       } catch (error) {
-        if (!cancelled) setStatus({ ready: true, error: error?.message || "Could not open the local database." });
+        if (!cancelled)
+          setStatus({
+            ready: true,
+            error: error?.message || "Could not open the local database.",
+          });
       }
     })();
     return () => {
@@ -82,15 +100,30 @@ export function LibraryProvider({ children, onMigrated }) {
         .map((paper) => {
           const questions = questionsByPaper.get(paper.id) || [];
           const summary = summariseQuestions(questions);
-          const attempts = data.paperStats.get(paper.id) || { attempts: 0, best: null, last: null };
-          return { ...paper, displayTitle: paperTitle(paper), ...summary, languages: paperLanguages(questions), bilingual: isBilingual(questions), attemptStats: attempts };
+          const attempts = data.paperStats.get(paper.id) || {
+            attempts: 0,
+            best: null,
+            last: null,
+          };
+          return {
+            ...paper,
+            displayTitle: paperTitle(paper),
+            ...summary,
+            languages: paperLanguages(questions),
+            bilingual: isBilingual(questions),
+            attemptStats: attempts,
+          };
         })
-        .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || ""))),
+        .sort((a, b) =>
+          String(b.createdAt || "").localeCompare(String(a.createdAt || "")),
+        ),
     [data.papers, questionsByPaper, data.paperStats],
   );
 
   const subjects = useMemo(() => {
-    const names = new Set(data.categories.filter((c) => c.type === "subject").map((c) => c.name));
+    const names = new Set(
+      data.categories.filter((c) => c.type === "subject").map((c) => c.name),
+    );
     data.questions.forEach((q) => q.subject && names.add(q.subject));
     return [...names].sort((a, b) => a.localeCompare(b));
   }, [data.categories, data.questions]);
@@ -102,16 +135,29 @@ export function LibraryProvider({ children, onMigrated }) {
       if (!map.has(subject)) map.set(subject, new Set());
       map.get(subject).add(topic);
     };
-    data.categories.filter((c) => c.type === "topic").forEach((c) => add(c.parentId, c.name));
+    data.categories
+      .filter((c) => c.type === "topic")
+      .forEach((c) => add(c.parentId, c.name));
     data.questions.forEach((q) => add(q.subject, q.topic));
-    return new Map([...map].map(([subject, set]) => [subject, [...set].sort((a, b) => a.localeCompare(b))]));
+    return new Map(
+      [...map].map(([subject, set]) => [
+        subject,
+        [...set].sort((a, b) => a.localeCompare(b)),
+      ]),
+    );
   }, [data.categories, data.questions]);
 
-  const readyCount = useMemo(() => data.questions.filter(isQuestionReady).length, [data.questions]);
+  const readyCount = useMemo(
+    () => data.questions.filter(isQuestionReady).length,
+    [data.questions],
+  );
 
   /* ---- actions ---- */
   const refreshMeta = useCallback(async () => {
-    const [papers, categories] = await Promise.all([db.papers.toArray(), db.categories.toArray()]);
+    const [papers, categories] = await Promise.all([
+      db.papers.toArray(),
+      db.categories.toArray(),
+    ]);
     setData((d) => ({ ...d, papers, categories }));
   }, []);
 
@@ -126,7 +172,10 @@ export function LibraryProvider({ children, onMigrated }) {
       },
       async updatePaper(id, patch) {
         const paper = await updatePaper(id, patch);
-        setData((d) => ({ ...d, papers: d.papers.map((p) => (p.id === id ? paper : p)) }));
+        setData((d) => ({
+          ...d,
+          papers: d.papers.map((p) => (p.id === id ? paper : p)),
+        }));
         return paper;
       },
       async deletePaper(id, options) {
@@ -134,7 +183,10 @@ export function LibraryProvider({ children, onMigrated }) {
         invalidateImages(id);
         await reload();
       },
-      async importDraft(draft, { conflict = "skip", includeHistory = true } = {}) {
+      async importDraft(
+        draft,
+        { conflict = "skip", includeHistory = true } = {},
+      ) {
         const result = await importPapers({
           papers: draft.papers,
           questions: draft.questions,
@@ -151,7 +203,10 @@ export function LibraryProvider({ children, onMigrated }) {
 
       async saveQuestion(question, imageEntries = []) {
         const saved = await saveQuestionWithImages(question, imageEntries);
-        const [papers, categories] = await Promise.all([db.papers.toArray(), db.categories.toArray()]);
+        const [papers, categories] = await Promise.all([
+          db.papers.toArray(),
+          db.categories.toArray(),
+        ]);
         setData((d) => ({
           ...d,
           papers,
@@ -165,14 +220,30 @@ export function LibraryProvider({ children, onMigrated }) {
       async deleteQuestion(id) {
         await deleteQuestion(id);
         const papers = await db.papers.toArray();
-        setData((d) => ({ ...d, papers, questions: d.questions.filter((q) => q.id !== id) }));
+        setData((d) => ({
+          ...d,
+          papers,
+          questions: d.questions.filter((q) => q.id !== id),
+        }));
+      },
+      async updateNotes(question, notes) {
+        const saved = await setQuestionNotes(question.id, notes);
+        setData((d) => ({
+          ...d,
+          questions: d.questions.map((q) =>
+            q.id === question.id ? { ...q, notes: saved } : q,
+          ),
+        }));
+        return saved;
       },
       async toggleStar(question) {
         const starred = !question.starred;
         await setQuestionStarred(question.id, starred);
         setData((d) => ({
           ...d,
-          questions: d.questions.map((q) => (q.id === question.id ? { ...q, starred } : q)),
+          questions: d.questions.map((q) =>
+            q.id === question.id ? { ...q, starred } : q,
+          ),
         }));
         return starred;
       },
@@ -220,8 +291,19 @@ export function LibraryProvider({ children, onMigrated }) {
       readyCount,
       ...actions,
     }),
-    [status, data, questionsByPaper, paperList, subjects, topicsBySubject, readyCount, actions],
+    [
+      status,
+      data,
+      questionsByPaper,
+      paperList,
+      subjects,
+      topicsBySubject,
+      readyCount,
+      actions,
+    ],
   );
 
-  return <LibraryContext.Provider value={value}>{children}</LibraryContext.Provider>;
+  return (
+    <LibraryContext.Provider value={value}>{children}</LibraryContext.Provider>
+  );
 }
