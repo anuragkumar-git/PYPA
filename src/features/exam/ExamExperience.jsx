@@ -1104,24 +1104,34 @@ export default function ExamExperience({
   }
   const result = useMemo(() => {
     if (!exam || exam.status !== "submitted") return null;
-    let correct = 0,
-      incorrect = 0,
-      unanswered = 0;
-    for (const q of exam.questions) {
-      const a = exam.answers[q.id];
-      if (!Number.isInteger(a?.answerIndex)) unanswered++;
-      else if (a.answerIndex === q.correctAnswerIndex) correct++;
-      else incorrect++;
-    }
+    const { positiveMarks, negativeMarks } = exam.config;
+    const tally = (qs) => {
+      let correct = 0,
+        incorrect = 0,
+        unanswered = 0;
+      for (const q of qs) {
+        const a = exam.answers[q.id];
+        if (!Number.isInteger(a?.answerIndex)) unanswered++;
+        else if (a.answerIndex === q.correctAnswerIndex) correct++;
+        else incorrect++;
+      }
+      return {
+        total: qs.length,
+        correct,
+        incorrect,
+        unanswered,
+        attempted: correct + incorrect,
+        score: correct * positiveMarks - incorrect * negativeMarks,
+        max: qs.length * positiveMarks,
+      };
+    };
+    const byId = new Map(exam.questions.map((q) => [q.id, q]));
     return {
-      correct,
-      incorrect,
-      unanswered,
-      attempted: correct + incorrect,
-      score:
-        correct * exam.config.positiveMarks -
-        incorrect * exam.config.negativeMarks,
-      max: exam.questions.length * exam.config.positiveMarks,
+      ...tally(exam.questions),
+      sections: (exam.sections || []).map((section) => ({
+        name: section.name,
+        ...tally(section.questionIds.map((id) => byId.get(id)).filter(Boolean)),
+      })),
     };
   }, [exam]);
 
@@ -1232,53 +1242,91 @@ export default function ExamExperience({
     }
   };
 
+  // Live counts for the section currently shown in the palette.
+  const sectionCounts = (() => {
+    const counts = {
+      answered: 0,
+      notAnswered: 0,
+      notVisited: 0,
+      marked: 0,
+      answeredMarked: 0,
+      correct: 0,
+      incorrect: 0,
+      unanswered: 0,
+    };
+    if (!exam) return counts;
+    const byId = new Map(exam.questions.map((q) => [q.id, q]));
+    for (const id of currentSectionQuestionIds) {
+      const answer = exam.answers[id];
+      const status = statusOf(answer);
+      if (status === "answered") counts.answered++;
+      else if (status === "not-answered") counts.notAnswered++;
+      else if (status === "not-visited") counts.notVisited++;
+      else if (status === "marked") counts.marked++;
+      else counts.answeredMarked++;
+      if (answer?.marked) counts.reviewMarked = (counts.reviewMarked || 0) + 1;
+      const q = byId.get(id);
+      if (!Number.isInteger(answer?.answerIndex)) counts.unanswered++;
+      else if (q && answer.answerIndex === q.correctAnswerIndex)
+        counts.correct++;
+      else counts.incorrect++;
+    }
+    counts.reviewMarked = counts.reviewMarked || 0;
+    return counts;
+  })();
+
   const palette = exam && (
     <aside
       className={`ex-palette ${paletteOpen ? "is-open" : ""}`}
       aria-label="Question palette"
     >
-      {!reviewMode && (
-        <p className="ex-palette-summary">
-          <strong>{answeredCount}</strong> answered ·{" "}
-          <strong>{markedCount}</strong> marked ·{" "}
-          <strong>{notVisitedCount}</strong> not visited
-        </p>
-      )}
       <ul className="ex-legend">
         {reviewMode ? (
           <>
             <li>
-              <i className="pal pal-right" /> Correct
+              <i className="pal pal-right">{sectionCounts.correct}</i>
+              <span>Correct</span>
             </li>
             <li>
-              <i className="pal pal-wrong" /> Incorrect
+              <i className="pal pal-wrong">{sectionCounts.incorrect}</i>
+              <span>Incorrect</span>
             </li>
             <li>
-              <i className="pal pal-skipped" /> Unanswered
+              <i className="pal pal-skipped">{sectionCounts.unanswered}</i>
+              <span>Unanswered</span>
             </li>
             <li>
-              <i className="pal pal-review-marked" /> Marked
+              <i className="pal pal-review-marked">
+                {sectionCounts.reviewMarked}
+              </i>
+              <span>Marked</span>
             </li>
           </>
         ) : (
           <>
-            {/* <li>
-              <i className="pal is-current" /> Current
-            </li> */}
             <li>
-              <i className="pal pal-answered" /> Answered
+              <i className="pal pal-answered">{sectionCounts.answered}</i>
+              <span>Answered</span>
             </li>
             <li>
-              <i className="pal pal-not-answered" /> Not answered
+              <i className="pal pal-not-answered">
+                {sectionCounts.notAnswered}
+              </i>
+              <span>Not answered</span>
             </li>
             <li>
-              <i className="pal pal-not-visited" /> Not visited
+              <i className="pal pal-not-visited">{sectionCounts.notVisited}</i>
+              <span>Not visited</span>
             </li>
             <li>
-              <i className="pal pal-marked" /> Marked
+              <i className="pal pal-marked">{sectionCounts.marked}</i>
+              <span>Marked</span>
             </li>
             <li>
-              <i className="pal pal-answered-marked" /> Answered &amp; marked
+              <i className="pal pal-answered-marked">
+                {sectionCounts.answeredMarked}
+              </i>
+              <span>Answered &amp; marked</span>
             </li>
           </>
         )}
@@ -1286,10 +1334,7 @@ export default function ExamExperience({
 
       <div className="ex-palette-head">
         {/* <h3>Question palette</h3> */}
-        {exam.sections.map(
-          (section, index) =>
-            index === currentSectionIndex && <h3>{section.name}</h3>,
-        )}
+        <h3>{currentSection?.name || "Question palette"}</h3>
         <button
           type="button"
           className="icon-btn ex-palette-close"
@@ -1752,7 +1797,7 @@ export default function ExamExperience({
                         if (qid && !section.locked) navigateTo(qid);
                       }}
                     >
-                      {section.name}
+                      {section.name} ({section.questionIds.length})
                       {section.locked && " · locked"}
                     </button>
                   ))}
@@ -2065,6 +2110,64 @@ export default function ExamExperience({
                   </strong>
                 </div>
               </div>
+              {result.sections.length > 1 && (
+                <div className="ex-section-results">
+                  <h4>Section-wise performance</h4>
+                  <div className="ex-section-table-wrap">
+                    <table className="ex-section-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Section</th>
+                          <th scope="col">Score</th>
+                          <th scope="col">Correct</th>
+                          <th scope="col">Incorrect</th>
+                          <th scope="col">Unanswered</th>
+                          <th scope="col">Accuracy</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {result.sections.map((section) => (
+                          <tr key={section.name}>
+                            <th scope="row">
+                              {section.name}
+                              <small>{section.total} questions</small>
+                            </th>
+                            <td>
+                              <strong>{formatMarks(section.score)}</strong> /{" "}
+                              {formatMarks(section.max)}
+                            </td>
+                            <td className="is-ok">{section.correct}</td>
+                            <td className="is-bad">{section.incorrect}</td>
+                            <td>{section.unanswered}</td>
+                            <td>
+                              {section.attempted
+                                ? `${Math.round((section.correct / section.attempted) * 100)}%`
+                                : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr>
+                          <th scope="row">Overall</th>
+                          <td>
+                            <strong>{formatMarks(result.score)}</strong> /{" "}
+                            {formatMarks(result.max)}
+                          </td>
+                          <td className="is-ok">{result.correct}</td>
+                          <td className="is-bad">{result.incorrect}</td>
+                          <td>{result.unanswered}</td>
+                          <td>
+                            {result.attempted
+                              ? `${Math.round((result.correct / result.attempted) * 100)}%`
+                              : "—"}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                </div>
+              )}
               {attemptSaveError && (
                 <div className="callout callout-danger" role="alert">
                   <AlertTriangle size={16} /> Could not save this result to your

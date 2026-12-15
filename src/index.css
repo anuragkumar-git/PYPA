@@ -2265,9 +2265,16 @@ main:focus {
   background: var(--surface);
   border-left: 1px solid var(--line);
   min-height: 0;
-  overflow-y: auto;
+  /* the aside itself never scrolls: legend, section title and Submit stay
+     pinned while only the question grid scrolls */
+  overflow: hidden;
+}
+.ex-palette > .ex-legend,
+.ex-palette > .btn {
+  flex: none;
 }
 .ex-palette-head {
+  flex: none;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -2276,9 +2283,16 @@ main:focus {
   display: none;
 }
 .ex-palette-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  align-content: start;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
   gap: 7px;
+  padding: 3px;
+  margin: -3px;
 }
 .pal {
   display: grid;
@@ -2381,13 +2395,34 @@ i.pal-answered-marked {
   font-size: 0.82rem;
   color: var(--muted);
 }
+.ex-legend li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
 .ex-legend li:nth-child(5) {
   grid-column: 1 / -1;
 }
-.ex-palette-summary {
-  font-size: 0.85rem;
-  color: var(--muted);
-  margin-top: auto;
+/* legend swatches carry the live section count inside them */
+.ex-legend i.pal {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 30px;
+  margin: 0;
+  font-style: normal;
+  font-size: 0.8rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  vertical-align: baseline;
+}
+.ex-legend i.pal-marked,
+.ex-legend i.pal-answered-marked,
+.ex-legend i.pal-review-marked {
+  width: 35px;
+  border-radius: 50%;
 }
 .ex-scrim {
   display: none;
@@ -2400,7 +2435,7 @@ i.pal-answered-marked {
   padding: 28px 16px;
 }
 .ex-result-card {
-  width: min(640px, 100%);
+  width: min(760px, 100%);
   display: grid;
   gap: 16px;
   justify-items: center;
@@ -2425,6 +2460,66 @@ i.pal-answered-marked {
   border-radius: 50%;
   background: var(--ok-soft);
   color: var(--ok);
+}
+.ex-section-results {
+  width: 100%;
+  display: grid;
+  gap: 8px;
+  text-align: left;
+}
+.ex-section-results h4 {
+  font-size: 0.8rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.ex-section-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.ex-section-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+}
+.ex-section-table th,
+.ex-section-table td {
+  padding: 9px 12px;
+  text-align: center;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+.ex-section-table thead th {
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.ex-section-table th:first-child,
+.ex-section-table td:first-child {
+  text-align: left;
+}
+.ex-section-table tbody th small {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+}
+.ex-section-table td.is-ok {
+  color: var(--ok);
+  font-weight: 700;
+}
+.ex-section-table td.is-bad {
+  color: var(--bad);
+  font-weight: 700;
+}
+.ex-section-table tfoot th,
+.ex-section-table tfoot td {
+  background: var(--surface-2);
+  border-bottom: 0;
+  font-weight: 700;
 }
 .ex-score {
   display: flex;
