@@ -22,6 +22,7 @@ export function Field({ label, hint, error, required, children, className = "" }
 }
 
 // Renders Markdown, GitHub Flavored Markdown and LaTeX.
+// Do not forgot to add import "katex/dist/katex.min.css"; in main or index.css is imported.
 // Do not add rehype-raw: user-authored HTML should remain disabled.
 export function NotesPreview({ value = ""}) {
   if (!value?.trim()) return null;

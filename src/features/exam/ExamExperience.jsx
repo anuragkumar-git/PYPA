@@ -1262,17 +1262,17 @@ export default function ExamExperience({
           </>
         ) : (
           <>
-            <li>
+            {/* <li>
               <i className="pal is-current" /> Current
-            </li>
-            <li>
-              <i className="pal pal-not-visited" /> Not visited
-            </li>
+            </li> */}
             <li>
               <i className="pal pal-answered" /> Answered
             </li>
             <li>
               <i className="pal pal-not-answered" /> Not answered
+            </li>
+            <li>
+              <i className="pal pal-not-visited" /> Not visited
             </li>
             <li>
               <i className="pal pal-marked" /> Marked
@@ -1285,7 +1285,11 @@ export default function ExamExperience({
       </ul>
 
       <div className="ex-palette-head">
-        <h3>Question palette</h3>
+        {/* <h3>Question palette</h3> */}
+        {exam.sections.map(
+          (section, index) =>
+            index === currentSectionIndex && <h3>{section.name}</h3>,
+        )}
         <button
           type="button"
           className="icon-btn ex-palette-close"
@@ -1296,43 +1300,55 @@ export default function ExamExperience({
         </button>
       </div>
       <div className="ex-palette-grid" ref={paletteGridRef}>
-        {exam.questions.map((q, index) => {
-          const status = statusOf(exam.answers[q.id]);
-          const locked = exam.sections[sectionByQuestion[q.id]]?.locked;
-          const targetSectionIndex = sectionByQuestion[q.id] ?? 0;
-          const allowed =
-            reviewMode ||
-            (sectionalTiming
-              ? targetSectionIndex === currentSectionIndex
-              : exam.config.sectionNavigation === "free" ||
-                Math.abs(targetSectionIndex - currentSectionIndex) <= 1);
-          const review = reviewMode
-            ? !Number.isInteger(exam.answers[q.id]?.answerIndex)
-              ? "pal-skipped"
-              : exam.answers[q.id].answerIndex === q.correctAnswerIndex
-                ? "pal-right"
-                : "pal-wrong"
-            : "";
-          return (
-            <button
-              key={q.id}
-              type="button"
-              data-palette-index={index}
-              disabled={!reviewMode && (locked || !allowed)}
-              title={`${q.subject || "General"} · ${status.replace("-", " ")}`}
-              aria-label={`Question ${index + 1}, ${status.replace("-", " ")}`}
-              aria-current={q.id === currentQuestion?.id ? "true" : undefined}
-              className={`pal pal-${status} ${review} ${q.id === currentQuestion?.id ? "is-current" : ""}`}
-              onClick={() => {
-                navigateTo(q.id);
-                setPaletteOpen(false);
-              }}
-            >
-              {index + 1}
-            </button>
-          );
-        })}
+        {exam.questions
+          .map((q, index) => ({ q, globalIndex: index }))
+          .filter(
+            ({ q }) => (sectionByQuestion[q.id] ?? 0) === currentSectionIndex,
+          )
+          .map(({ q, globalIndex }, sectionQuestionIndex) => {
+            const status = statusOf(exam.answers[q.id]);
+            const locked = exam.sections[currentSectionIndex]?.locked;
+            const review = reviewMode
+              ? !Number.isInteger(exam.answers[q.id]?.answerIndex)
+                ? "pal-skipped"
+                : exam.answers[q.id].answerIndex === q.correctAnswerIndex
+                  ? "pal-right"
+                  : "pal-wrong"
+              : "";
+
+            // Use `sectionQuestionIndex + 1` for 1-based numbering per section,
+            // or `globalIndex + 1` to keep continuous numbering across the whole exam.
+            const displayNumber = globalIndex + 1;
+
+            return (
+              <button
+                key={q.id}
+                type="button"
+                data-palette-index={globalIndex}
+                disabled={!reviewMode && locked}
+                title={`${q.subject || "General"} · ${status.replace("-", " ")}`}
+                aria-label={`Question ${displayNumber}, ${status.replace("-", " ")}`}
+                aria-current={q.id === currentQuestion?.id ? "true" : undefined}
+                className={`pal pal-${status} ${review} ${q.id === currentQuestion?.id ? "is-current" : ""}`}
+                onClick={() => {
+                  navigateTo(q.id);
+                  setPaletteOpen(false);
+                }}
+              >
+                {displayNumber}
+              </button>
+            );
+          })}
       </div>
+      {!reviewMode && (
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => setConfirmSubmit(true)}
+        >
+          Submit
+        </button>
+      )}
     </aside>
   );
 
@@ -1393,15 +1409,6 @@ export default function ExamExperience({
                   Palette
                 </button>
               </>
-            )}
-            {!reviewMode && nextQuestionId && (
-              <button
-                type="button"
-                className="btn btn-quiet"
-                onClick={() => setConfirmSubmit(true)}
-              >
-                Submit
-              </button>
             )}
             {exam?.status !== "submitted" && (
               <button
@@ -1867,7 +1874,7 @@ export default function ExamExperience({
                 {reviewMode && onToggleStar && (
                   <button
                     type="button"
-                    className={`btn ${currentStarred ? "btn-active" : ""}`}
+                    className={`btn icon-btn ${currentStarred ? "btn-active is-on" : ""}`}
                     aria-pressed={currentStarred}
                     onClick={() =>
                       onToggleStar(
@@ -1877,7 +1884,7 @@ export default function ExamExperience({
                     }
                   >
                     <Star size={15} />{" "}
-                    {currentStarred ? "Starred" : "Star question"}
+                    {/* {currentStarred ? "Starred" : "Star question"} */}
                   </button>
                 )}
                 {reviewMode && onSaveNote && currentQuestion && (
@@ -1941,21 +1948,24 @@ export default function ExamExperience({
                   <>
                     <button
                       type="button"
-                      className="btn"
-                      disabled={controlsLocked}
-                      onClick={clearAnswer}
-                    >
-                      Clear
-                    </button>
-                    <button
-                      type="button"
                       className={`btn ${currentAnswer.marked ? "btn-active" : ""}`}
                       disabled={controlsLocked}
                       onClick={toggleReview}
                       aria-pressed={Boolean(currentAnswer.marked)}
                     >
-                      <Flag size={15} />{" "}
+                      <Flag
+                        size={15}
+                        fill={`${currentAnswer.marked ? "currentColor" : ""} `}
+                      />
                       {currentAnswer.marked ? "Unmark" : "Mark for review"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={controlsLocked}
+                      onClick={clearAnswer}
+                    >
+                      Clear
                     </button>
                   </>
                 )}
