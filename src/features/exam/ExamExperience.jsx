@@ -1440,14 +1440,14 @@ export default function ExamExperience({
                     role="timer"
                     aria-label="Time remaining"
                   >
-                    
-                      {timerValue === null ? (
-                        <AlarmClockOff size={16} />
-                      ) : (
-                        <>
-                          <Clock3 size={16} /> <strong>{formatClock(timerValue)}</strong>
-                        </>
-                      )}
+                    {timerValue === null ? (
+                      <AlarmClockOff size={16} />
+                    ) : (
+                      <>
+                        <Clock3 size={16} />{" "}
+                        <strong>{formatClock(timerValue)}</strong>
+                      </>
+                    )}
                   </div>
                 )}
                 <button
@@ -1864,9 +1864,17 @@ export default function ExamExperience({
                         </strong>
                         <span>
                           {hasKey
-                            ? `Correct option: ${LABELS[correctIndex]}`
+                            ? !isCorrect &&
+                              `Correct option: ${LABELS[correctIndex]}`
                             : "The answer key is no longer available"}
                         </span>
+                        {currentAnswer.marked && (
+                          <Flag
+                            size={16}
+                            fill="currentColor"
+                            style={{ marginLeft: "auto" }}
+                          />
+                        )}
                       </div>
                       <dl className="ex-metrics">
                         <div>
