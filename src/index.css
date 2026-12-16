@@ -26,6 +26,8 @@
   --warn-soft: #fdf0d3;
   --bad: #b42323;
   --bad-soft: #fde7e7;
+  --info: #1e3a5f; /* dark slate-blue for the radio dot & border accent */
+  --info-line: #b6c9e2; /* soft blue border on selected row */
   --info-soft: #e5eefb;
   --shadow-sm: 0 1px 2px rgb(16 24 40 / 6%);
   --shadow-md: 0 6px 20px rgb(16 24 40 / 10%);
@@ -60,6 +62,8 @@
     --warn-soft: #382a0d;
     --bad: #ee6565;
     --bad-soft: #3a1717;
+    --info: #6ea8fe;
+    --info-line: #2b4c7e;
     --info-soft: #14253f;
     --shadow-sm: none;
     --shadow-md: 0 6px 20px rgb(0 0 0 / 40%);
@@ -1863,9 +1867,9 @@ main:focus {
 }
 .opts {
   display: grid;
-  gap: 10px;
+  gap: 5px;
 }
-.opt {
+/* .opt {
   position: relative;
   display: flex;
   align-items: flex-start;
@@ -1878,6 +1882,24 @@ main:focus {
   border-radius: 12px;
   font-size: 1rem;
   line-height: 1.5;
+} */
+ /* Base option row: clean, borderless, compact padding */
+.opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent; /* transparent prevents layout shift on select */
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.opt:hover:not(.is-selected):not(.is-correct):not(.is-wrong) {
+  background: var(--surface-2);
 }
 .opt.is-interactive {
   cursor: pointer;
@@ -1890,15 +1912,31 @@ main:focus {
   cursor: not-allowed;
   opacity: 0.7;
 }
-.opt-label {
+
+/* .opt-label {
   flex: none;
   display: grid;
   place-items: center;
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: var(--surface-3);
+  background: var(--bg);
   font-weight: 700;
+  font-size: 0.85rem;
+} */
+ /* Radio circle indicator */
+.opt-label {
+  flex: none;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+  background: transparent;
+  transition: border-color 0.15s ease;
+   font-weight: 700;
   font-size: 0.85rem;
 }
 .opt-body {
@@ -1944,6 +1982,69 @@ main:focus {
 }
 .opt-tag.bad {
   color: var(--bad);
+}
+/* Inner radio dot */
+.opt-label::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: transparent;
+  transform: scale(0);
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+
+.opt-body {
+  flex: 1;
+  min-width: 0;
+  padding-top: 0; /* centered via align-items: center on .opt */
+}
+
+/* Selected State (matches reference image) */
+.opt.is-selected {
+  border-color: var(--info-line);
+  background: var(--info-soft);
+}
+
+.opt.is-selected .opt-label {
+  border-color: var(--info);
+  background: var(--surface);
+}
+
+.opt.is-selected .opt-label::after {
+  background: var(--info);
+  transform: scale(1);
+}
+
+/* Correct / Wrong Reveal States (keeps your existing semantic colors) */
+.opt.is-correct {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.opt.is-correct .opt-label {
+  border-color: var(--ok);
+  background: var(--surface);
+}
+
+.opt.is-correct .opt-label::after {
+  background: var(--ok);
+  transform: scale(1);
+}
+
+.opt.is-wrong {
+  border-color: var(--bad);
+  background: var(--bad-soft);
+}
+
+.opt.is-wrong .opt-label {
+  border-color: var(--bad);
+  background: var(--surface);
+}
+
+.opt.is-wrong .opt-label::after {
+  background: var(--bad);
+  transform: scale(1);
 }
 .q-explanation {
   padding: 12px 14px;
@@ -2169,7 +2270,7 @@ main:focus {
 }
 .ex-question {
   display: grid;
-  gap: 18px;
+  gap: 10px;
   padding: 20px;
   background: var(--surface);
   border: 1px solid var(--line);

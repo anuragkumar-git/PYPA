@@ -253,7 +253,7 @@ export function OptionList({
         const body = (
           <>
             <span className="opt-label" aria-hidden="true">
-              {label}
+              {/* {label} */}
             </span>
             <span className="opt-body">
               <OptionContent question={q} index={i} />
