@@ -10,6 +10,7 @@ import {
   Play,
   Star,
   X,
+  SquareArrowRightExit,
 } from "../../ui/icons.js";
 import Modal from "../../ui/Modal.jsx";
 import { Field, NotesPreview, Segmented } from "../../ui/Primitives.jsx";
@@ -1226,7 +1227,7 @@ export default function ExamExperience({
       const ok = await confirmDialog({
         title: "Exit the exam?",
         message:
-          "Your answers are saved and you can resume from the Papers page. The exam timer keeps running while you are away.",
+          "Your answers are saved and you can resume from the Papers page.",
         confirmLabel: "Exit and resume later",
       });
       if (!ok) return;
@@ -1464,7 +1465,7 @@ export default function ExamExperience({
                 }
                 aria-label={exam && !reviewMode ? "Exit exam" : "Close"}
               >
-                <X size={16} /> {exam && !reviewMode ? "Exit" : "Close"}
+                {exam && !reviewMode ? "Exit" : "Close"} <SquareArrowRightExit size={16} />
               </button>
             )}
           </div>
@@ -2000,7 +2001,7 @@ export default function ExamExperience({
                     >
                       <Flag
                         size={15}
-                        fill={`${currentAnswer.marked ? "currentColor" : ""} `}
+                        fill={`${currentAnswer.marked ? "currentColor" : "var(--bg)"} `}
                       />
                       {currentAnswer.marked ? "Unmark" : "Mark for review"}
                     </button>

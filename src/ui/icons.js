@@ -39,4 +39,5 @@ export {
   Trophy,
   Upload,
   X,
+  SquareArrowRightExit,
 } from "lucide-react";
