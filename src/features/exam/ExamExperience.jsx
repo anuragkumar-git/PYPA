@@ -11,6 +11,7 @@ import {
   Star,
   X,
   SquareArrowRightExit,
+  AlarmClockOff,
 } from "../../ui/icons.js";
 import Modal from "../../ui/Modal.jsx";
 import { Field, NotesPreview, Segmented } from "../../ui/Primitives.jsx";
@@ -1439,12 +1440,14 @@ export default function ExamExperience({
                     role="timer"
                     aria-label="Time remaining"
                   >
-                    <Clock3 size={16} />
-                    <strong>
-                      {timerValue === null
-                        ? "No limit"
-                        : formatClock(timerValue)}
-                    </strong>
+                    
+                      {timerValue === null ? (
+                        <AlarmClockOff size={16} />
+                      ) : (
+                        <>
+                          <Clock3 size={16} /> <strong>{formatClock(timerValue)}</strong>
+                        </>
+                      )}
                   </div>
                 )}
                 <button
@@ -1465,7 +1468,8 @@ export default function ExamExperience({
                 }
                 aria-label={exam && !reviewMode ? "Exit exam" : "Close"}
               >
-                {exam && !reviewMode ? "Exit" : "Close"} <SquareArrowRightExit size={16} />
+                {exam && !reviewMode ? "Exit" : "Close"}{" "}
+                <SquareArrowRightExit size={16} />
               </button>
             )}
           </div>

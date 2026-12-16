@@ -40,4 +40,5 @@ export {
   Upload,
   X,
   SquareArrowRightExit,
+  AlarmClockOff,
 } from "lucide-react";
