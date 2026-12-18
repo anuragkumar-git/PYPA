@@ -171,33 +171,43 @@ export async function readBackupFile(file) {
     }
     assertSafeZip(zip);
 
-    const manifest = await readJsonEntry(zip, "manifest.json", null);
+    // Unzipping and compressing again usually wraps everything in one extra folder.
+    const manifestName = Object.keys(zip.files).find((n) => /^([^/]+\/)?manifest\.json$/.test(n) && !n.startsWith("__MACOSX/"));
+    const root = manifestName ? manifestName.slice(0, -"manifest.json".length) : "";
+    const manifest = await readJsonEntry(zip, `${root}manifest.json`, null);
     if (manifest?.format === BUNDLE_FORMAT) {
       if (Number(manifest.version) > BUNDLE_VERSION) {
         throw new Error("This backup was made by a newer version of PYPA. Update the app, then try again.");
       }
       const draft = emptyDraft("bundle");
-      draft.papers = await readJsonEntry(zip, "data/papers.json", []);
-      draft.categories = await readJsonEntry(zip, "data/categories.json", []);
-      draft.attempts = await readJsonEntry(zip, "data/attempts.json", []);
-      draft.attemptAnswers = await readJsonEntry(zip, "data/attempt-answers.json", []);
-      const rawQuestions = await readJsonEntry(zip, "data/questions.json", []);
+      draft.papers = await readJsonEntry(zip, `${root}data/papers.json`, []);
+      draft.categories = await readJsonEntry(zip, `${root}data/categories.json`, []);
+      draft.attempts = await readJsonEntry(zip, `${root}data/attempts.json`, []);
+      draft.attemptAnswers = await readJsonEntry(zip, `${root}data/attempt-answers.json`, []);
+      const rawQuestions = await readJsonEntry(zip, `${root}data/questions.json`, []);
       if (!draft.papers.length) throw new Error("This backup contains no papers.");
 
       const folderToPaper = manifest.paperFolders || {};
       const imagesByPaper = new Map();
+      const onlyPaperId = draft.papers.length === 1 ? draft.papers[0].id : null;
+      let unmatched = 0;
       for (const entry of Object.values(zip.files)) {
-        if (entry.dir || !entry.name.startsWith("blobs/")) continue;
-        const [, folder, ...rest] = entry.name.split("/");
-        const paperId = folderToPaper[folder];
+        if (entry.dir || !entry.name.startsWith(`${root}blobs/`)) continue;
+        const [, folder, ...rest] = entry.name.slice(root.length).split("/");
+        const paperId = folderToPaper[folder] || onlyPaperId;
         const path = normalizeImagePath(rest.join("/"));
-        if (!paperId || !path) continue;
+        if (!path || !IMAGE_EXTENSIONS.test(path)) continue;
+        if (!paperId) {
+          unmatched++;
+          continue;
+        }
         const raw = await entry.async("blob");
         const blob = raw.type ? raw : new Blob([raw], { type: mimeFor(path) });
         draft.imageEntries.push({ paperId, path, blob });
         if (!imagesByPaper.has(paperId)) imagesByPaper.set(paperId, new Set());
         imagesByPaper.get(paperId).add(path);
       }
+      if (unmatched) draft.warnings.push(`${unmatched} image(s) could not be matched to a paper and were left out.`);
       return finishBundleDraft(draft, rawQuestions, imagesByPaper);
     }
 
