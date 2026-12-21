@@ -436,6 +436,25 @@ export async function deleteQuestion(questionId) {
   });
 }
 
+/**
+ * Set subject/topic on many questions at once (topic tagging). Missing subjects/topics join the master list.
+ * updates: [{ id, subject, topic }]. Returns the saved questions.
+ */
+export async function applyQuestionTags(updates) {
+  return db.transaction("rw", [db.questions, db.categories], async () => {
+    const ids = updates.map((u) => u.id);
+    const found = await db.questions.bulkGet(ids);
+    const records = [];
+    found.forEach((q, i) => {
+      if (!q) return;
+      records.push({ ...q, subject: String(updates[i].subject ?? "").trim(), topic: String(updates[i].topic ?? "").trim() });
+    });
+    await ensureCategories(records);
+    await db.questions.bulkPut(records);
+    return records;
+  });
+}
+
 export async function setQuestionStarred(questionId, starred) {
   await db.questions.update(questionId, { starred: Boolean(starred) });
 }

@@ -11,6 +11,7 @@ import {
   FileText,
   Layers,
   Play,
+  Tags,
   Trash2,
 } from "../ui/icons.js";
 import PaperDetailsForm from "../features/papers/PaperDetailsForm.jsx";
@@ -149,6 +150,14 @@ export default function PaperDetailPage({
             onClick={() => onAttempt(paper.id)}
           >
             <Play size={15} /> Attempt exam
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={paper.total === 0}
+            onClick={() => actions.startTagging(paper)}
+          >
+            <Tags size={15} /> Tag topics
           </button>
           <Menu
             label="More"
@@ -291,6 +300,7 @@ export default function PaperDetailPage({
         </div>
       )}
       {actions.editDialog}
+      {actions.tagDialog}
     </div>
   );
 }

@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   addCategory,
+  applyQuestionTags,
   createPaper,
   db,
   deleteCategory,
@@ -225,6 +226,17 @@ export function LibraryProvider({ children, onMigrated }) {
           papers,
           questions: d.questions.filter((q) => q.id !== id),
         }));
+      },
+      async tagQuestions(updates) {
+        const saved = await applyQuestionTags(updates);
+        const byId = new Map(saved.map((q) => [q.id, q]));
+        const categories = await db.categories.toArray();
+        setData((d) => ({
+          ...d,
+          categories,
+          questions: d.questions.map((q) => byId.get(q.id) || q),
+        }));
+        return saved.length;
       },
       async updateNotes(question, notes) {
         const saved = await setQuestionNotes(question.id, notes);

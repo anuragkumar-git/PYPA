@@ -5,7 +5,8 @@ import { useConfirm, useToast } from "../ui/Feedback.jsx";
 import Menu from "../ui/Menu.jsx";
 import Modal from "../ui/Modal.jsx";
 import { Chip, EmptyState, Progress, SearchInput } from "../ui/Primitives.jsx";
-import { BookOpen, Download, FileJson, FileText, Link2, Pencil, Play, Plus, Trash2 } from "../ui/icons.js";
+import { BookOpen, Download, FileJson, FileText, Link2, Pencil, Play, Plus, Tags, Trash2 } from "../ui/icons.js";
+import TagTopicsDialog from "../features/papers/TagTopicsDialog.jsx";
 import PaperDetailsForm from "../features/papers/PaperDetailsForm.jsx";
 import { downloadBundle } from "../lib/bundle.js";
 import { formatClock, formatExamDate, percent, pluralize } from "../lib/format.js";
@@ -30,6 +31,7 @@ export function usePaperActions() {
   const confirm = useConfirm();
   const navigate = useNavigate();
   const [editing, setEditing] = useState(null);
+  const [tagging, setTagging] = useState(null);
 
   const exportPaper = async (paper) => {
     try {
@@ -81,12 +83,15 @@ export function usePaperActions() {
     </Modal>
   );
 
-  return { exportPaper, removePaper, startEdit: setEditing, editDialog, navigate };
+  const tagDialog = tagging && <TagTopicsDialog paper={tagging} onClose={() => setTagging(null)} />;
+
+  return { exportPaper, removePaper, startEdit: setEditing, startTagging: setTagging, editDialog, tagDialog, navigate };
 }
 
 export function paperMenuItems(paper, actions, { onDeleted } = {}) {
   return [
     { label: "Edit details", icon: Pencil, onClick: () => actions.startEdit(paper) },
+    { label: "Tag subjects & topics", icon: Tags, onClick: () => actions.startTagging(paper) },
     { label: "Export backup", icon: Download, onClick: () => actions.exportPaper(paper) },
     {
       label: "Delete paper",
@@ -258,6 +263,7 @@ export default function PapersPage({ onAdd, onAttempt, activeExam, onResume, onD
         </>
       )}
       {actions.editDialog}
+      {actions.tagDialog}
     </div>
   );
 }
