@@ -5,6 +5,7 @@ const FOCUSABLE =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
 
 let openCount = 0;
+const modalStack = []; // open modals, last = on top. Only the top one reacts to Esc / Tab.
 
 /**
  * Accessible modal: focus trap, Escape to close, scroll lock, focus restored on close.
@@ -32,6 +33,8 @@ export default function Modal({
   useEffect(() => {
     if (!open) return undefined;
     const previouslyFocused = document.activeElement;
+    const token = {};
+    modalStack.push(token);
     openCount++;
     document.body.classList.add("scroll-locked");
 
@@ -40,6 +43,7 @@ export default function Modal({
     (first || panel)?.focus({ preventScroll: true });
 
     const onKey = (event) => {
+      if (modalStack[modalStack.length - 1] !== token) return; // a dialog opened on top of this one owns the keyboard
       if (event.key === "Escape" && dismissible) {
         event.stopPropagation();
         closeRef.current?.();
@@ -64,6 +68,8 @@ export default function Modal({
     document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("keydown", onKey, true);
+      const at = modalStack.indexOf(token);
+      if (at >= 0) modalStack.splice(at, 1);
       openCount = Math.max(0, openCount - 1);
       if (!openCount) document.body.classList.remove("scroll-locked");
       if (previouslyFocused instanceof HTMLElement) previouslyFocused.focus({ preventScroll: true });

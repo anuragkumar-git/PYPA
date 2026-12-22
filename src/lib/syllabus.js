@@ -195,7 +195,7 @@ function optionText(q, index, translated) {
 }
 
 /** Plain-text summary of one question for a prompt. */
-export function describeQuestion(q, seenPassages) {
+export function describeQuestion(q, seenPassages, label = q.questionNumber) {
   const gu = q.translations?.gu;
   const english = squash(q.question) || stripHtml(q.questionHtml);
   const stem = english || squash(gu?.question);
@@ -208,7 +208,7 @@ export function describeQuestion(q, seenPassages) {
     const key = norm(passage).slice(0, 80);
     if (seenPassages.has(key)) parts.push(`(uses the passage shown with #${seenPassages.get(key)})`);
     else {
-      seenPassages.set(key, q.questionNumber);
+      seenPassages.set(key, label);
       parts.push(`Passage: ${clip(passage, 280)}`);
     }
   }
@@ -227,7 +227,7 @@ export function describeQuestion(q, seenPassages) {
     .filter(Boolean);
   if (opts.length) parts.push(opts.join("  "));
 
-  return `#${q.questionNumber}${section} ${parts.join(" ")}`;
+  return `#${label}${section} ${parts.join(" ")}`;
 }
 
 export function syllabusAsPromptText(syllabusName, subjects) {
@@ -244,9 +244,18 @@ export function chunkQuestions(questions, size) {
   return chunks;
 }
 
-export function buildTagPrompt({ syllabusName, subjects, questions, part = 1, parts = 1 }) {
-  const seen = new Map();
+/** How a question is numbered in prompts and replies: its own number, or list position when numbers repeat. */
+export function makeKeyOf(questions) {
   const numbers = questions.map((q) => q.questionNumber);
+  const repeated = new Set(numbers).size !== numbers.length;
+  if (!repeated) return { keyOf: (q) => q.questionNumber, repeated };
+  const position = new Map(questions.map((q, i) => [q.id, i + 1]));
+  return { keyOf: (q) => position.get(q.id), repeated };
+}
+
+export function buildTagPrompt({ syllabusName, subjects, questions, part = 1, parts = 1, keyOf = (q) => q.questionNumber }) {
+  const seen = new Map();
+  const numbers = questions.map(keyOf);
   const range = numbers.length ? `#${numbers[0]} to #${numbers[numbers.length - 1]}` : "";
   return `You are tagging exam questions with a subject and a topic from a fixed syllabus${parts > 1 ? ` (part ${part} of ${parts})` : ""}.
 
@@ -267,7 +276,7 @@ Reply with ONLY a JSON array and nothing else, one object per question, like:
 "n" is the question number after the #.
 
 QUESTIONS
-${questions.map((q) => describeQuestion(q, seen)).join("\n")}`;
+${questions.map((q) => describeQuestion(q, seen, keyOf(q))).join("\n")}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -330,7 +339,7 @@ export function parseTagReply(text) {
   const byNumber = new Map();
   for (const item of rawItems) {
     if (!item || typeof item !== "object") continue;
-    const n = Number.parseInt(item.n ?? item.number ?? item.q ?? item.id, 10);
+    const n = Number.parseInt(String(item.n ?? item.number ?? item.q ?? item.id ?? "").match(/\d+/)?.[0], 10);
     if (!Number.isInteger(n)) continue;
     const field = (v) => (typeof v === "string" && v.trim() && norm(v) !== "null" ? v.trim() : null);
     byNumber.set(n, { n, subject: field(item.subject), topic: field(item.topic) });
@@ -355,9 +364,9 @@ function findUnique(candidates, wanted, nameOf = (x) => x) {
  * Check the AI's answers against the syllabus. One row per question, in paper order.
  * status: ok | subject-only | unknown-topic | unknown | missing
  */
-export function matchTags(byNumber, subjects, questions) {
+export function matchTags(byNumber, subjects, questions, keyOf = (q) => q.questionNumber) {
   return questions.map((question) => {
-    const item = byNumber.get(question.questionNumber);
+    const item = byNumber.get(keyOf(question));
     const row = {
       question,
       aiSubject: item?.subject || "",

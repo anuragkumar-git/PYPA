@@ -83,7 +83,7 @@ function QuestionBody({ snapshot, html, text, images = [], alt }) {
   );
 }
 
-export default function PaperImport({ onImport, onCancel }) {
+export default function PaperImport({ onImport, onCancel, onPhaseChange, confirmDiscard }) {
   const [mode, setMode] = useState("response"); // response | answerkey
   const [phase, setPhase] = useState("idle"); // idle | working | review | saving | error
   const [progress, setProgress] = useState(null);
@@ -94,6 +94,18 @@ export default function PaperImport({ onImport, onCancel }) {
   const [onlyFlagged, setOnlyFlagged] = useState(false);
   const abort = useRef(null);
   const input = useRef(null);
+
+  // Tell the host what we're doing so it can protect the work, and stop reading the PDF if we're closed.
+  useEffect(() => {
+    onPhaseChange?.(phase);
+  }, [phase, onPhaseChange]);
+  useEffect(
+    () => () => {
+      onPhaseChange?.("idle");
+      abort.current?.abort();
+    },
+    [onPhaseChange],
+  );
 
   async function start(file) {
     if (!file) return;
@@ -332,7 +344,8 @@ export default function PaperImport({ onImport, onCancel }) {
         <button
           className="pi-btn"
           disabled={phase === "saving"}
-          onClick={() => {
+          onClick={async () => {
+            if (confirmDiscard && !(await confirmDiscard())) return;
             setPaper(null);
             setPhase("idle");
           }}

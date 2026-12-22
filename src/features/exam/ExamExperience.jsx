@@ -16,6 +16,7 @@ import {
 import Modal from "../../ui/Modal.jsx";
 import { Field, NotesPreview, Segmented } from "../../ui/Primitives.jsx";
 import { useConfirm } from "../../ui/Feedback.jsx";
+import useUnsavedGuard from "../../ui/useUnsavedGuard.js";
 import {
   Explanation,
   OptionList,
@@ -1210,6 +1211,14 @@ export default function ExamExperience({
       setNoteSaving(false);
     }
   };
+  const confirmNoteClose = useUnsavedGuard(noteOpen && !noteSaving && noteDraft !== currentNote, {
+    title: "Discard this note?",
+    message: "The note you typed has not been saved.",
+    cancelLabel: "Keep writing",
+  });
+  const closeNote = async () => {
+    if (await confirmNoteClose()) setNoteOpen(false);
+  };
   const changeLanguage = (code) =>
     setExam((prev) => (prev ? { ...prev, language: code } : prev));
   const controlsLocked = Boolean(
@@ -1959,14 +1968,14 @@ export default function ExamExperience({
                       <Modal
                         size="md"
                         title={`Note · Question ${currentQuestion.questionNumber}`}
-                        onClose={() => setNoteOpen(false)}
+                        onClose={closeNote}
                         dismissible={!noteSaving}
                         footer={
                           <>
                             <button
                               type="button"
                               className="btn"
-                              onClick={() => setNoteOpen(false)}
+                              onClick={closeNote}
                               disabled={noteSaving}
                             >
                               Cancel

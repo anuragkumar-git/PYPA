@@ -1,8 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Modal from "../../ui/Modal.jsx";
 import { Chip, Field, Segmented, Stat } from "../../ui/Primitives.jsx";
 import QuestionView from "../../components/QuestionView.jsx";
 import { useToast } from "../../ui/Feedback.jsx";
+import useUnsavedGuard from "../../ui/useUnsavedGuard.js";
+import { clearTagDraft, loadTagDraft, saveTagDraft } from "../../lib/tagDraft.js";
 import { useLibrary } from "../../state/LibraryContext.jsx";
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, Copy, Save, Trash2 } from "../../ui/icons.js";
 import { LANGUAGES, hasTranslation, localizeQuestion } from "../../lib/language.js";
@@ -15,6 +17,7 @@ import {
   isUntaggedTopic,
   loadLastSyllabusId,
   loadSyllabi,
+  makeKeyOf,
   matchTags,
   newSyllabusId,
   parseSyllabus,
@@ -45,6 +48,18 @@ async function copyText(text) {
   }
 }
 
+const defaultApply = (row) => row.status === "ok" || row.status === "subject-only";
+const pickTargets = (all, onlyUntagged) => (onlyUntagged ? all.filter((q) => isUntaggedTopic(q.topic)) : all);
+
+/** Matched rows, with any manual edits from a saved draft laid over them. */
+function buildRows(reply, subjects, targets, keyOf, rowState = {}) {
+  return matchTags(parseTagReply(reply), subjects, targets, keyOf).map((row) => {
+    const base = { ...row, apply: defaultApply(row) };
+    const saved = rowState[row.question.id];
+    return saved ? { ...base, subject: saved[0], topic: saved[1], apply: Boolean(saved[2]), edited: Boolean(saved[3]) } : base;
+  });
+}
+
 /** Tag a paper's questions with subjects and topics from a saved syllabus, using any AI chat tool. */
 export default function TagTopicsDialog({ paper, onClose }) {
   const library = useLibrary();
@@ -52,12 +67,14 @@ export default function TagTopicsDialog({ paper, onClose }) {
 
   const allQuestions = useMemo(() => sortByNumber(library.questionsByPaper.get(paper.id) || []), [library.questionsByPaper, paper.id]);
 
-  const [step, setStep] = useState(0);
+  // An unfinished session for this paper (reply pasted, review half done) is picked up where it stopped.
+  const [restored] = useState(() => loadTagDraft(paper.id));
+  const [step, setStep] = useState(restored ? (restored.step === 2 ? 2 : 1) : 0);
 
   /* ---- step 1: syllabus ---- */
   const [syllabi, setSyllabi] = useState(loadSyllabi);
   const [selectedId, setSelectedId] = useState(() => {
-    const last = loadLastSyllabusId();
+    const last = restored?.syllabus?.id || loadLastSyllabusId();
     const list = loadSyllabi();
     return list.find((s) => s.id === last)?.id || list[0]?.id || NEW;
   });
@@ -100,18 +117,16 @@ export default function TagTopicsDialog({ paper, onClose }) {
   };
 
   /* ---- step 2: prompts ---- */
-  const [chunkSize, setChunkSize] = useState(40);
-  const [onlyUntagged, setOnlyUntagged] = useState(false);
+  const [chunkSize, setChunkSize] = useState(restored?.chunkSize || 40);
+  const [onlyUntagged, setOnlyUntagged] = useState(Boolean(restored?.onlyUntagged));
   const [copied, setCopied] = useState(() => new Set());
   const [manual, setManual] = useState(null);
-  const [reply, setReply] = useState("");
-  const [active, setActive] = useState(null); // the syllabus the prompts were built from
+  const [reply, setReply] = useState(restored?.reply || "");
+  const [active, setActive] = useState(restored?.syllabus || null); // the syllabus the prompts were built from
 
-  const targets = useMemo(
-    () => (onlyUntagged ? allQuestions.filter((q) => isUntaggedTopic(q.topic)) : allQuestions),
-    [allQuestions, onlyUntagged],
-  );
+  const targets = useMemo(() => pickTargets(allQuestions, onlyUntagged), [allQuestions, onlyUntagged]);
   const chunks = useMemo(() => chunkQuestions(targets, chunkSize), [targets, chunkSize]);
+  const { keyOf, repeated: repeatedNumbers } = useMemo(() => makeKeyOf(targets), [targets]);
   const activeSubjects = useMemo(() => (active ? parseSyllabus(active.text).subjects : []), [active]);
 
   const promptFor = (index) =>
@@ -121,6 +136,7 @@ export default function TagTopicsDialog({ paper, onClose }) {
       questions: chunks[index],
       part: index + 1,
       parts: chunks.length,
+      keyOf,
     });
 
   const copy = async (key, body, label) => {
@@ -144,20 +160,24 @@ export default function TagTopicsDialog({ paper, onClose }) {
   };
 
   /* ---- step 3: review ---- */
-  const [rows, setRows] = useState([]);
-  const [updateSubject, setUpdateSubject] = useState(true);
+  const [rows, setRows] = useState(() => {
+    if (restored?.step !== 2) return [];
+    const picked = pickTargets(allQuestions, Boolean(restored.onlyUntagged));
+    return buildRows(restored.reply, parseSyllabus(restored.syllabus.text).subjects, picked, makeKeyOf(picked).keyOf, restored.rowState);
+  });
+  const [updateSubject, setUpdateSubject] = useState(restored ? restored.updateSubject !== false : true);
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [focusId, setFocusId] = useState(null);
+  const [focusId, setFocusId] = useState(() => (rows.find((r) => r.status !== "ok") || rows[0])?.question.id ?? null);
   const [lang, setLang] = useState("en");
 
   const goReview = () => {
-    const matched = matchTags(parseTagReply(reply), activeSubjects, targets);
+    const matched = buildRows(reply, activeSubjects, targets, keyOf);
     if (matched.every((r) => r.status === "missing")) {
       toast.error("No tags found in that reply. Paste the JSON the AI returned.");
       return;
     }
-    setRows(matched.map((r) => ({ ...r, apply: r.status === "ok" || r.status === "subject-only" })));
+    setRows(matched);
     setFocusId((matched.find((r) => r.status !== "ok") || matched[0]).question.id);
     setStep(2);
   };
@@ -215,6 +235,8 @@ export default function TagTopicsDialog({ paper, onClose }) {
     setBusy(true);
     try {
       const n = await library.tagQuestions(updates);
+      finished.current = true;
+      clearTagDraft(paper.id);
       toast.success(`Tagged ${pluralize(n, "question")}.`);
       onClose();
     } catch (error) {
@@ -223,11 +245,62 @@ export default function TagTopicsDialog({ paper, onClose }) {
     }
   };
 
+  /* ---- keeping the work safe ---- */
+  const finished = useRef(false);
+  const draftSaved = useRef(true);
+
+  useEffect(() => {
+    if (!active) return undefined;
+    if (!reply.trim()) {
+      clearTagDraft(paper.id);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      if (finished.current) return;
+      const rowState = {};
+      rows.forEach((r) => {
+        if (r.edited || r.apply !== defaultApply(r)) rowState[r.question.id] = [r.subject, r.topic, r.apply ? 1 : 0, r.edited ? 1 : 0];
+      });
+      draftSaved.current = saveTagDraft(paper.id, {
+        syllabus: active,
+        reply,
+        chunkSize,
+        onlyUntagged,
+        step: step === 2 ? 2 : 1,
+        updateSubject,
+        rowState,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [active, reply, rows, step, chunkSize, onlyUntagged, updateSubject, paper.id]);
+
+  const hasReply = Boolean(reply.trim());
+  const unsavedSyllabus = step === 0 && dirty && Boolean(name.trim() || text.trim());
+  const confirmClose = useUnsavedGuard(!busy && (hasReply || unsavedSyllabus), {
+    title: hasReply ? "Close tagging for now?" : "Discard this syllabus?",
+    message: () =>
+      hasReply
+        ? draftSaved.current
+          ? "Your pasted AI reply and review are kept on this device. Open Tag topics on this paper again to carry on where you stopped."
+          : "Your pasted AI reply and review could not be saved on this device, so closing now will lose them."
+        : "This syllabus hasn't been saved yet. Close without saving it?",
+    confirmLabel: hasReply ? "Close for now" : "Discard",
+    cancelLabel: "Keep working",
+    tone: hasReply ? "primary" : "danger",
+  });
+  const requestClose = async () => {
+    if (await confirmClose()) onClose();
+  };
+
+  useEffect(() => {
+    if (restored) toast.info("Picked up your unfinished tagging for this paper.");
+  }, [restored, toast]);
+
   /* ---- render ---- */
   const footer =
     step === 0 ? (
       <>
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn" onClick={requestClose}>Cancel</button>
         <button type="button" className="btn btn-primary" disabled={!canSave || !allQuestions.length} onClick={goPrompts}>
           Next: build prompts
         </button>
@@ -253,7 +326,7 @@ export default function TagTopicsDialog({ paper, onClose }) {
       size="xl"
       title={`Tag subjects & topics · ${paper.displayTitle || paper.title || paper.id}`}
       description="Uses a syllabus you save here and any AI chat tool. Nothing leaves your browser unless you paste it."
-      onClose={onClose}
+      onClose={requestClose}
       dismissible={!busy}
       footer={footer}
     >
@@ -393,6 +466,17 @@ export default function TagTopicsDialog({ paper, onClose }) {
               />
             )}
           </Field>
+          {hasReply && (
+            <div className="form-actions" style={{ justifyContent: "flex-start" }}>
+              <button type="button" className="btn btn-quiet" onClick={() => setReply("")}>Clear reply and start over</button>
+              <span className="muted small">Your reply is saved on this device while you work.</span>
+            </div>
+          )}
+          {repeatedNumbers && (
+            <div className="callout callout-warn">
+              <AlertTriangle size={16} /> Some questions in this paper share a number, so the prompts number them by their place in the list (1, 2, 3…).
+            </div>
+          )}
           <p className="muted small">
             Questions that are only an image can't be read by the AI from text. Attach their images in the chat, or fix them by hand in the next step.
           </p>

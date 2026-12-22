@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Modal from "../../ui/Modal.jsx";
 import { Field, NotesPreview } from "../../ui/Primitives.jsx";
 import { useConfirm, useToast } from "../../ui/Feedback.jsx";
+import useUnsavedGuard from "../../ui/useUnsavedGuard.js";
 import { AlertTriangle, ImageIcon, Plus, Trash2 } from "../../ui/icons.js";
 import RichTextField from "../../components/RichTextField.jsx";
 import StoredImage from "../../components/StoredImage.jsx";
@@ -601,17 +602,11 @@ export default function QuestionEditor({
     }
   };
 
+  const confirmDiscard = useUnsavedGuard(dirty && !saving, {
+    message: "You have unsaved changes in this question.",
+  });
   const requestClose = async () => {
-    if (dirty) {
-      const ok = await confirm({
-        title: "Discard changes?",
-        message: "You have unsaved changes in this question.",
-        confirmLabel: "Discard",
-        tone: "danger",
-      });
-      if (!ok) return;
-    }
-    onClose();
+    if (await confirmDiscard()) onClose();
   };
 
   const flagged = Boolean(

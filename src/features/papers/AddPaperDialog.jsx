@@ -1,4 +1,5 @@
 import { lazy, Suspense, useRef, useState } from "react";
+import useUnsavedGuard from "../../ui/useUnsavedGuard.js";
 import Modal from "../../ui/Modal.jsx";
 import { Chip, Field, Segmented, Spinner } from "../../ui/Primitives.jsx";
 import { useToast } from "../../ui/Feedback.jsx";
@@ -314,6 +315,29 @@ export default function AddPaperDialog({
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [pdfPhase, setPdfPhase] = useState("idle"); // reported by the PDF reader
+  const [manualDirty, setManualDirty] = useState(false);
+
+  // Anything the person has put effort into: a loaded draft, a PDF being read or reviewed, typed paper details.
+  const pdfWorking = method === "pdf" && (pdfPhase === "working" || pdfPhase === "review");
+  const pdfSaving = method === "pdf" && pdfPhase === "saving";
+  const hasWork = !busy && !pdfSaving && (Boolean(draft) || pdfWorking || (method === "manual" && manualDirty));
+  const confirmClose = useUnsavedGuard(hasWork, {
+    title: "Close without importing?",
+    message: () =>
+      pdfWorking && pdfPhase === "working"
+        ? "The PDF is still being read. Closing now stops it and nothing will be imported."
+        : pdfWorking
+          ? "The questions read from this PDF, and any answers you corrected, will not be imported."
+          : draft
+            ? "The paper you loaded has not been imported yet."
+            : "The paper details you typed have not been saved.",
+    confirmLabel: "Close",
+    cancelLabel: "Keep working",
+  });
+  const requestClose = async () => {
+    if (await confirmClose()) onClose();
+  };
 
   // Fills the link box from the clipboard. Browsers only allow this on a user click (HTTPS / localhost) and may
   // ask for permission, so failures fall back to a hint instead of breaking the form.
@@ -338,8 +362,11 @@ export default function AddPaperDialog({
   );
   const existingList = library.papers.map((p) => p.id);
 
-  const switchMethod = (next) => {
-    if (busy) return;
+  const switchMethod = async (next) => {
+    if (busy || pdfSaving || next === method) return;
+    if (!(await confirmClose())) return;
+    setManualDirty(false);
+    setPdfPhase("idle");
     setMethod(next);
     setDraft(null);
     setError("");
@@ -441,8 +468,8 @@ export default function AddPaperDialog({
       size="lg"
       title="Add a paper"
       description="Choose how you want to bring the paper in."
-      onClose={onClose}
-      dismissible={!busy}
+      onClose={requestClose}
+      dismissible={!busy && !pdfSaving}
     >
       <div className="add-paper">
         <nav className="method-list" aria-label="Import method">
@@ -556,7 +583,12 @@ export default function AddPaperDialog({
                 </p>
               }
             >
-              <PaperImport onImport={importPdf} onCancel={onClose} />
+              <PaperImport
+                onImport={importPdf}
+                onCancel={requestClose}
+                onPhaseChange={setPdfPhase}
+                confirmDiscard={confirmClose}
+              />
             </Suspense>
           )}
 
@@ -580,6 +612,7 @@ export default function AddPaperDialog({
                 submitLabel="Create paper"
                 busy={busy}
                 onSubmit={createManual}
+                onDirtyChange={setManualDirty}
               />
             </>
           )}

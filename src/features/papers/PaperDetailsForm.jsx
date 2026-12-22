@@ -1,12 +1,18 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Field } from "../../ui/Primitives.jsx";
 
 /** Title / date / shift — the metadata every paper has, however it was created. */
-export default function PaperDetailsForm({ initial = {}, submitLabel = "Save", busy = false, onSubmit, onCancel, autoFocus = true }) {
+export default function PaperDetailsForm({ initial = {}, submitLabel = "Save", busy = false, onSubmit, onCancel, onDirtyChange, autoFocus = true }) {
   const [title, setTitle] = useState(initial.title || "");
   const [date, setDate] = useState(initial.date || "");
   const [shift, setShift] = useState(initial.shift || "");
   const [error, setError] = useState("");
+
+  const changed =
+    title.trim() !== (initial.title || "").trim() || date !== (initial.date || "") || shift.trim() !== (initial.shift || "").trim();
+  useEffect(() => {
+    onDirtyChange?.(changed);
+  }, [changed, onDirtyChange]);
 
   const submit = (event) => {
     event.preventDefault();

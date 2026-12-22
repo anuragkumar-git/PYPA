@@ -3,11 +3,10 @@ import { useLibrary } from "../state/LibraryContext.jsx";
 import { hrefTo, useNavigate } from "../state/router.js";
 import { useConfirm, useToast } from "../ui/Feedback.jsx";
 import Menu from "../ui/Menu.jsx";
-import Modal from "../ui/Modal.jsx";
 import { Chip, EmptyState, Progress, SearchInput } from "../ui/Primitives.jsx";
 import { BookOpen, Download, FileJson, FileText, Link2, Pencil, Play, Plus, Tags, Trash2 } from "../ui/icons.js";
 import TagTopicsDialog from "../features/papers/TagTopicsDialog.jsx";
-import PaperDetailsForm from "../features/papers/PaperDetailsForm.jsx";
+import EditPaperDialog from "../features/papers/EditPaperDialog.jsx";
 import { downloadBundle } from "../lib/bundle.js";
 import { formatClock, formatExamDate, percent, pluralize } from "../lib/format.js";
 
@@ -64,24 +63,7 @@ export function usePaperActions() {
     }
   };
 
-  const editDialog = editing && (
-    <Modal size="sm" title="Edit paper details" onClose={() => setEditing(null)}>
-      <PaperDetailsForm
-        initial={editing}
-        submitLabel="Save"
-        onCancel={() => setEditing(null)}
-        onSubmit={async (values) => {
-          try {
-            await library.updatePaper(editing.id, values);
-            toast.success("Paper updated.");
-            setEditing(null);
-          } catch (error) {
-            toast.error(error.message);
-          }
-        }}
-      />
-    </Modal>
-  );
+  const editDialog = editing && <EditPaperDialog paper={editing} onClose={() => setEditing(null)} />;
 
   const tagDialog = tagging && <TagTopicsDialog paper={tagging} onClose={() => setTagging(null)} />;
 
