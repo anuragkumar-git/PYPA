@@ -2942,27 +2942,129 @@ i.pal-answered-marked {
   flex-wrap: wrap;
   gap: 8px 16px;
 }
-.tag-table {
-  max-height: 52vh;
-  overflow: auto;
+.tag-sections summary {
+  cursor: pointer;
 }
-.tag-table th {
-  position: sticky;
-  top: 0;
-  background: var(--surface);
-  z-index: 1;
+.tag-sections p {
+  margin: 8px 0 0;
+  font-size: 0.88rem;
+}
+.tag-review {
+  display: grid;
+  grid-template-columns: minmax(250px, 340px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.tag-list {
+  --tag-h: 60vh;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: var(--tag-h);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.tag-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.tag-item:last-child {
+  border-bottom: 0;
+}
+.tag-item.is-focus {
+  background: var(--surface-2);
+  box-shadow: inset 3px 0 0 var(--brand);
+}
+.tag-item input[type="checkbox"] {
+  margin-top: 10px;
+}
+.tag-item-main {
+  all: unset;
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+.tag-item-main:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.tag-item-num {
+  min-width: 26px;
+  font-weight: 600;
+}
+.tag-item-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .tag-q {
-  min-width: 180px;
-  max-width: 320px;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
 }
-.tag-pick {
+.tag-detail {
+  display: flex;
+  flex-direction: column;
+  max-height: 60vh;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.tag-detail-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
 }
-.tag-pick select {
-  max-width: 210px;
-  min-width: 120px;
+.tag-nav {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 4px;
+}
+.tag-detail-body {
+  flex: 1;
+  min-height: 120px;
+  overflow: auto;
+  padding: 12px 14px;
+}
+.tag-detail-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.tag-detail-pick .field {
+  flex: 1 1 180px;
+  min-width: 150px;
+}
+.tag-ai {
+  flex-basis: 100%;
+}
+@media (max-width: 860px) {
+  .tag-review {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tag-detail {
+    order: -1;
+    max-height: none;
+  }
+  .tag-list {
+    --tag-h: 34vh;
+  }
 }

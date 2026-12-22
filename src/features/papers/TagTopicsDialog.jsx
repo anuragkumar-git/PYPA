@@ -1,9 +1,11 @@
 import { useMemo, useState } from "react";
 import Modal from "../../ui/Modal.jsx";
-import { Chip, Field, Stat } from "../../ui/Primitives.jsx";
+import { Chip, Field, Segmented, Stat } from "../../ui/Primitives.jsx";
+import QuestionView from "../../components/QuestionView.jsx";
 import { useToast } from "../../ui/Feedback.jsx";
 import { useLibrary } from "../../state/LibraryContext.jsx";
-import { AlertTriangle, Check, Copy, Save, Trash2 } from "../../ui/icons.js";
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, Copy, Save, Trash2 } from "../../ui/icons.js";
+import { LANGUAGES, hasTranslation, localizeQuestion } from "../../lib/language.js";
 import { sortByNumber } from "../../lib/schema.js";
 import { pluralize } from "../../lib/format.js";
 import {
@@ -17,6 +19,7 @@ import {
   newSyllabusId,
   parseSyllabus,
   parseTagReply,
+  questionSnippet,
   rememberSyllabusId,
   saveSyllabi,
   syllabusStats,
@@ -41,14 +44,6 @@ async function copyText(text) {
     return false;
   }
 }
-
-const snippet = (q) => {
-  const text = (q.question || String(q.questionHtml || "").replace(/<[^>]+>/g, " ") || q.translations?.gu?.question || "")
-    .replace(/\s+/g, " ")
-    .trim();
-  const clipped = text.length > 80 ? `${text.slice(0, 79)}…` : text;
-  return clipped || "(image question)";
-};
 
 /** Tag a paper's questions with subjects and topics from a saved syllabus, using any AI chat tool. */
 export default function TagTopicsDialog({ paper, onClose }) {
@@ -153,6 +148,8 @@ export default function TagTopicsDialog({ paper, onClose }) {
   const [updateSubject, setUpdateSubject] = useState(true);
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [focusId, setFocusId] = useState(null);
+  const [lang, setLang] = useState("en");
 
   const goReview = () => {
     const matched = matchTags(parseTagReply(reply), activeSubjects, targets);
@@ -161,6 +158,7 @@ export default function TagTopicsDialog({ paper, onClose }) {
       return;
     }
     setRows(matched.map((r) => ({ ...r, apply: r.status === "ok" || r.status === "subject-only" })));
+    setFocusId((matched.find((r) => r.status !== "ok") || matched[0]).question.id);
     setStep(2);
   };
 
@@ -197,6 +195,18 @@ export default function TagTopicsDialog({ paper, onClose }) {
   );
   const attention = rows.length - counts.ok;
   const shownRows = onlyIssues ? rows.filter((r) => r.status !== "ok" || r.edited) : rows;
+  const focusIndex = Math.max(0, shownRows.findIndex((r) => r.question.id === focusId));
+  const current = shownRows.find((r) => r.question.id === focusId) || shownRows[0] || null;
+  const go = (delta) => {
+    const next = shownRows[focusIndex + delta];
+    if (next) setFocusId(next.question.id);
+  };
+  const goNextToReview = () => {
+    const ordered = [...shownRows.slice(focusIndex + 1), ...shownRows.slice(0, focusIndex)];
+    const next = ordered.find((r) => r.status !== "ok" && !r.edited);
+    if (next) setFocusId(next.question.id);
+    else toast.info("Nothing else needs a look.");
+  };
   const subjectMismatch =
     !updateSubject && rows.some((r) => r.subject && r.apply && !updateForRow(r, { updateSubject }) && r.topic);
 
@@ -410,14 +420,14 @@ export default function TagTopicsDialog({ paper, onClose }) {
           </div>
 
           {updateSubject && sectionsChanged && (
-            <div className="callout callout-warn">
-              <AlertTriangle size={16} />
-              <span>
-                Exam sections follow the subject, so new attempts will use:{" "}
-                {sections.after.map(([n, c]) => `${n} (${c})`).join(", ")}.
-                {" "}Now: {sections.before.map(([n, c]) => `${n} (${c})`).join(", ")}. Past attempts keep their old sections.
-              </span>
-            </div>
+            <details className="callout callout-warn tag-sections">
+              <summary>
+                <AlertTriangle size={16} /> Exam sections follow the subject: {sections.before.length} now, {sections.after.length} after this.
+                Past attempts keep their old sections. <u>Details</u>
+              </summary>
+              <p><strong>Now:</strong> {sections.before.map(([n, c]) => `${n} (${c})`).join(", ")}</p>
+              <p><strong>After:</strong> {sections.after.map(([n, c]) => `${n} (${c})`).join(", ")}</p>
+            </details>
           )}
           {subjectMismatch && (
             <div className="callout callout-warn">
@@ -426,59 +436,117 @@ export default function TagTopicsDialog({ paper, onClose }) {
             </div>
           )}
 
-          <div className="table-wrap tag-table">
-            <table className="table">
-              <thead>
-                <tr><th>Apply</th><th>#</th><th>Question</th><th>Now</th><th>New subject / topic</th></tr>
-              </thead>
-              <tbody>
+          {!current ? (
+            <p className="muted">No questions to show.</p>
+          ) : (
+            <div className="tag-review">
+              <ul className="tag-list" aria-label="Questions">
                 {shownRows.map((r) => {
                   const [label, tone] = r.edited ? ["Edited", "ok"] : STATUS_LABEL[r.status];
-                  const topics = activeSubjects.find((s) => s.name === r.subject)?.topics || [];
                   return (
-                    <tr key={r.question.id}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          aria-label={`Apply to question ${r.question.questionNumber}`}
-                          checked={r.apply}
-                          disabled={!r.subject}
-                          onChange={(e) => patchRow(r.question.id, { apply: e.target.checked })}
-                        />
-                      </td>
-                      <td>{r.question.questionNumber}</td>
-                      <td className="tag-q">{snippet(r.question)}</td>
-                      <td className="muted small">
-                        {r.question.subject || "—"}
-                        {r.question.topic ? ` › ${r.question.topic}` : ""}
-                      </td>
-                      <td>
-                        <div className="tag-pick">
-                          <select aria-label="Subject" value={r.subject} onChange={(e) => editSubject(r, e.target.value)}>
-                            <option value="">— none —</option>
-                            {activeSubjects.map((s) => <option key={s.name} value={s.name}>{s.name}</option>)}
-                          </select>
-                          <select
-                            aria-label="Topic"
-                            value={r.topic}
-                            disabled={!r.subject}
-                            onChange={(e) => patchRow(r.question.id, { topic: e.target.value, apply: Boolean(r.subject), edited: true })}
-                          >
-                            <option value="">— none —</option>
-                            {topics.map((t) => <option key={t} value={t}>{t}</option>)}
-                          </select>
-                          <Chip tone={tone}>{label}</Chip>
-                          {!r.edited && (r.status === "unknown" || r.status === "unknown-topic") && (r.aiSubject || r.aiTopic) && (
-                            <small className="muted">AI said: {[r.aiSubject, r.aiTopic].filter(Boolean).join(" › ")}</small>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
+                    <li key={r.question.id} className={`tag-item ${r.question.id === current.question.id ? "is-focus" : ""}`}>
+                      <input
+                        type="checkbox"
+                        aria-label={`Apply to question ${r.question.questionNumber}`}
+                        checked={r.apply}
+                        disabled={!r.subject}
+                        onChange={(e) => patchRow(r.question.id, { apply: e.target.checked })}
+                      />
+                      <button type="button" className="tag-item-main" onClick={() => setFocusId(r.question.id)}>
+                        <span className="tag-item-num">{r.question.questionNumber}</span>
+                        <span className="tag-item-body">
+                          <span className="tag-q">{questionSnippet(r.question, 70)}</span>
+                          <span className="muted small">
+                            {r.subject ? `${r.subject}${r.topic ? ` › ${r.topic}` : ""}` : "No tag yet"}
+                          </span>
+                        </span>
+                        <Chip tone={tone}>{label}</Chip>
+                      </button>
+                    </li>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
+              </ul>
+
+              <section className="tag-detail" aria-label={`Question ${current.question.questionNumber}`}>
+                <div className="tag-detail-head">
+                  <strong>Question {current.question.questionNumber}</strong>
+                  <span className="muted small">
+                    {focusIndex + 1} of {shownRows.length} · now: {current.question.subject || "—"}
+                    {current.question.topic ? ` › ${current.question.topic}` : ""}
+                  </span>
+                  <span className="tag-nav">
+                    <button type="button" className="btn btn-quiet" aria-label="Previous question" disabled={focusIndex === 0} onClick={() => go(-1)}>
+                      <ChevronLeft size={16} />
+                    </button>
+                    <button type="button" className="btn btn-quiet" aria-label="Next question" disabled={focusIndex >= shownRows.length - 1} onClick={() => go(1)}>
+                      <ChevronRight size={16} />
+                    </button>
+                    <button type="button" className="btn btn-quiet" disabled={!attention} onClick={goNextToReview}>Next to review</button>
+                  </span>
+                </div>
+
+                <div className="tag-detail-pick">
+                  <Field label="Subject">
+                    {(id) => (
+                      <select id={id} value={current.subject} onChange={(e) => editSubject(current, e.target.value)}>
+                        <option value="">— none —</option>
+                        {activeSubjects.map((sub) => <option key={sub.name} value={sub.name}>{sub.name}</option>)}
+                      </select>
+                    )}
+                  </Field>
+                  <Field label="Topic">
+                    {(id) => (
+                      <select
+                        id={id}
+                        value={current.topic}
+                        disabled={!current.subject}
+                        onChange={(e) => patchRow(current.question.id, { topic: e.target.value, apply: Boolean(current.subject), edited: true })}
+                      >
+                        <option value="">— none —</option>
+                        {(activeSubjects.find((sub) => sub.name === current.subject)?.topics || []).map((t) => (
+                          <option key={t} value={t}>{t}</option>
+                        ))}
+                      </select>
+                    )}
+                  </Field>
+                  <label className="check-row">
+                    <input
+                      type="checkbox"
+                      checked={current.apply}
+                      disabled={!current.subject}
+                      onChange={(e) => patchRow(current.question.id, { apply: e.target.checked })}
+                    />
+                    <span>Apply</span>
+                  </label>
+                  {!current.edited && (current.aiSubject || current.aiTopic) && current.status !== "ok" && (
+                    <small className="muted tag-ai">AI said: {[current.aiSubject, current.aiTopic].filter(Boolean).join(" › ")}</small>
+                  )}
+                </div>
+                <div className="tag-detail-body">
+                  {hasTranslation(current.question) && (
+                    <div className="lang-switch">
+                      <Segmented
+                        label="Question language"
+                        value={lang}
+                        onChange={setLang}
+                        options={[
+                          { value: "en", label: LANGUAGES.en.native },
+                          { value: "gu", label: LANGUAGES.gu.native },
+                        ]}
+                      />
+                    </div>
+                  )}
+                  <QuestionView
+                    key={current.question.id}
+                    question={localizeQuestion(current.question, hasTranslation(current.question) ? lang : "en")}
+                    reveal={false}
+                    showExplanation={false}
+                  />
+                </div>
+
+              </section>
+            </div>
+          )}
           <p className="muted small">
             Only subject and topic are changed. Answers, images and exam history are untouched. Topic names are added to your Subjects &amp; topics list as needed.
           </p>

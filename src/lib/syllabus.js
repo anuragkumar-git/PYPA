@@ -171,16 +171,27 @@ Reply with plain text only (no tables, no commentary), exactly in this format:
 ${FORMAT_EXAMPLE}`;
 }
 
-const squash = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+/** Placeholders the importer leaves where an image sits, e.g. [[QUESTION_IMAGE_0]]. */
+const IMAGE_TOKEN = /\[\[[A-Z]+_IMAGE_\d+\]\]/g;
+const HAS_IMAGE_TOKEN = /\[\[[A-Z]+_IMAGE_\d+\]\]/;
+const squash = (value) => String(value ?? "").replace(IMAGE_TOKEN, " ").replace(/\s+/g, " ").trim();
 const stripHtml = (value) => squash(String(value ?? "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " "));
+
+/** One-line text of a question for lists: image placeholders never leak through. */
+export function questionSnippet(q, max = 80) {
+  const text = squash(q.question) || stripHtml(q.questionHtml) || squash(q.translations?.gu?.question);
+  if (!text) return "(image question)";
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
 const clip = (value, max) => (value.length > max ? `${value.slice(0, max - 1)}…` : value);
 
 function optionText(q, index, translated) {
   const sources = translated || q;
-  const text = squash(sources.options?.[index]);
-  const hasImage = Boolean(q.optionImageSources?.[index]) || IMAGE_EXTENSIONS.test(text);
+  const raw = String(sources.options?.[index] ?? "");
+  const text = squash(raw);
+  const hasImage = Boolean(q.optionImageSources?.[index]) || IMAGE_EXTENSIONS.test(raw) || HAS_IMAGE_TOKEN.test(raw);
   if (!text || IMAGE_EXTENSIONS.test(text)) return hasImage ? "[image]" : "";
-  return clip(text, 70);
+  return clip(text, 70) + (hasImage ? " [image]" : "");
 }
 
 /** Plain-text summary of one question for a prompt. */
@@ -201,7 +212,9 @@ export function describeQuestion(q, seenPassages) {
       parts.push(`Passage: ${clip(passage, 280)}`);
     }
   }
-  const images = (q.questionImages?.length || 0) + (q.comprehensionImages?.length || 0);
+  const images =
+    (q.questionImages?.length || 0) + (q.questionImage ? 1 : 0) + (q.comprehensionImages?.length || 0) +
+    (HAS_IMAGE_TOKEN.test(String(q.question ?? "")) ? 1 : 0);
   if (stem) parts.push(`Q: ${clip(stem, 420)}`);
   else parts.push("Q: [question is only an image]");
   if (stem && images) parts.push("[also has an image]");
