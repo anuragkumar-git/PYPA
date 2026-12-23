@@ -36,7 +36,7 @@ const STATUS_LABEL = {
   "subject-only": ["Subject only", "warn"],
   "unknown-topic": ["Topic not in syllabus", "bad"],
   unknown: ["Not in syllabus", "bad"],
-  missing: ["No answer", "bad"],
+  missing: ["Not in reply", "neutral"],
 };
 
 async function copyText(text) {
@@ -49,7 +49,24 @@ async function copyText(text) {
 }
 
 const defaultApply = (row) => row.status === "ok" || row.status === "subject-only";
-const pickTargets = (all, onlyUntagged) => (onlyUntagged ? all.filter((q) => isUntaggedTopic(q.topic)) : all);
+const toNumber = (value) => {
+  const n = Number.parseInt(value, 10);
+  return Number.isFinite(n) ? n : null;
+};
+/** The questions a round of tagging covers: an optional number range, optionally only those with no real topic. */
+function pickTargets(all, onlyUntagged, from, to) {
+  const lo = toNumber(from);
+  const hi = toNumber(to);
+  return all.filter(
+    (q) =>
+      (lo === null || q.questionNumber >= lo) &&
+      (hi === null || q.questionNumber <= hi) &&
+      (!onlyUntagged || isUntaggedTopic(q.topic)),
+  );
+}
+/** Questions the reply didn't mention are never touched, so they are not "problems". */
+const needsLook = (row) => row.status !== "ok" && row.status !== "missing";
+const firstToLookAt = (rows) => rows.find(needsLook) || rows.find((r) => r.status !== "missing") || rows[0];
 
 /** Matched rows, with any manual edits from a saved draft laid over them. */
 function buildRows(reply, subjects, targets, keyOf, rowState = {}) {
@@ -119,12 +136,17 @@ export default function TagTopicsDialog({ paper, onClose }) {
   /* ---- step 2: prompts ---- */
   const [chunkSize, setChunkSize] = useState(restored?.chunkSize || 40);
   const [onlyUntagged, setOnlyUntagged] = useState(Boolean(restored?.onlyUntagged));
+  const [rangeFrom, setRangeFrom] = useState(restored?.rangeFrom || "");
+  const [rangeTo, setRangeTo] = useState(restored?.rangeTo || "");
   const [copied, setCopied] = useState(() => new Set());
   const [manual, setManual] = useState(null);
   const [reply, setReply] = useState(restored?.reply || "");
   const [active, setActive] = useState(restored?.syllabus || null); // the syllabus the prompts were built from
 
-  const targets = useMemo(() => pickTargets(allQuestions, onlyUntagged), [allQuestions, onlyUntagged]);
+  const targets = useMemo(
+    () => pickTargets(allQuestions, onlyUntagged, rangeFrom, rangeTo),
+    [allQuestions, onlyUntagged, rangeFrom, rangeTo],
+  );
   const chunks = useMemo(() => chunkQuestions(targets, chunkSize), [targets, chunkSize]);
   const { keyOf, repeated: repeatedNumbers } = useMemo(() => makeKeyOf(targets), [targets]);
   const activeSubjects = useMemo(() => (active ? parseSyllabus(active.text).subjects : []), [active]);
@@ -162,13 +184,14 @@ export default function TagTopicsDialog({ paper, onClose }) {
   /* ---- step 3: review ---- */
   const [rows, setRows] = useState(() => {
     if (restored?.step !== 2) return [];
-    const picked = pickTargets(allQuestions, Boolean(restored.onlyUntagged));
+    const picked = pickTargets(allQuestions, Boolean(restored.onlyUntagged), restored.rangeFrom, restored.rangeTo);
     return buildRows(restored.reply, parseSyllabus(restored.syllabus.text).subjects, picked, makeKeyOf(picked).keyOf, restored.rowState);
   });
   const [updateSubject, setUpdateSubject] = useState(restored ? restored.updateSubject !== false : true);
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [focusId, setFocusId] = useState(() => (rows.find((r) => r.status !== "ok") || rows[0])?.question.id ?? null);
+  const [focusId, setFocusId] = useState(() => firstToLookAt(rows)?.question.id ?? null);
+  const [showUntouched, setShowUntouched] = useState(false);
   const [lang, setLang] = useState("en");
 
   const goReview = () => {
@@ -178,7 +201,8 @@ export default function TagTopicsDialog({ paper, onClose }) {
       return;
     }
     setRows(matched);
-    setFocusId((matched.find((r) => r.status !== "ok") || matched[0]).question.id);
+    setFocusId(firstToLookAt(matched).question.id);
+    setShowUntouched(false);
     setStep(2);
   };
 
@@ -213,8 +237,11 @@ export default function TagTopicsDialog({ paper, onClose }) {
     (acc, r) => ({ ...acc, [r.status]: (acc[r.status] || 0) + 1 }),
     { ok: 0 },
   );
-  const attention = rows.length - counts.ok;
-  const shownRows = onlyIssues ? rows.filter((r) => r.status !== "ok" || r.edited) : rows;
+  const notInReply = counts.missing || 0;
+  const attention = rows.length - counts.ok - notInReply;
+  const shownRows = rows.filter(
+    (r) => (showUntouched || r.status !== "missing" || r.edited) && (!onlyIssues || needsLook(r) || r.edited),
+  );
   const focusIndex = Math.max(0, shownRows.findIndex((r) => r.question.id === focusId));
   const current = shownRows.find((r) => r.question.id === focusId) || shownRows[0] || null;
   const go = (delta) => {
@@ -223,7 +250,7 @@ export default function TagTopicsDialog({ paper, onClose }) {
   };
   const goNextToReview = () => {
     const ordered = [...shownRows.slice(focusIndex + 1), ...shownRows.slice(0, focusIndex)];
-    const next = ordered.find((r) => r.status !== "ok" && !r.edited);
+    const next = ordered.find((r) => needsLook(r) && !r.edited);
     if (next) setFocusId(next.question.id);
     else toast.info("Nothing else needs a look.");
   };
@@ -237,7 +264,8 @@ export default function TagTopicsDialog({ paper, onClose }) {
       const n = await library.tagQuestions(updates);
       finished.current = true;
       clearTagDraft(paper.id);
-      toast.success(`Tagged ${pluralize(n, "question")}.`);
+      const left = allQuestions.length - n;
+      toast.success(`Tagged ${pluralize(n, "question")}.${left > 0 ? ` The other ${left} were left as they are.` : ""}`);
       onClose();
     } catch (error) {
       toast.error(error.message || "Could not save the tags.");
@@ -266,13 +294,15 @@ export default function TagTopicsDialog({ paper, onClose }) {
         reply,
         chunkSize,
         onlyUntagged,
+        rangeFrom,
+        rangeTo,
         step: step === 2 ? 2 : 1,
         updateSubject,
         rowState,
       });
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [active, reply, rows, step, chunkSize, onlyUntagged, updateSubject, paper.id]);
+  }, [active, reply, rows, step, chunkSize, onlyUntagged, rangeFrom, rangeTo, updateSubject, paper.id]);
 
   const hasReply = Boolean(reply.trim());
   const unsavedSyllabus = step === 0 && dirty && Boolean(name.trim() || text.trim());
@@ -424,16 +454,33 @@ export default function TagTopicsDialog({ paper, onClose }) {
               <span>Only questions without a real topic yet</span>
             </label>
           </div>
+          <div className="form-row">
+            <Field label="From question no." hint="Leave both blank for the whole paper.">
+              {(id) => (
+                <input id={id} type="number" inputMode="numeric" min="1" value={rangeFrom} placeholder="first"
+                  onChange={(e) => { setRangeFrom(e.target.value); setCopied(new Set()); }} />
+              )}
+            </Field>
+            <Field label="To question no." hint="For example 1 to 90 now, 91 to 210 later.">
+              {(id) => (
+                <input id={id} type="number" inputMode="numeric" min="1" value={rangeTo} placeholder="last"
+                  onChange={(e) => { setRangeTo(e.target.value); setCopied(new Set()); }} />
+              )}
+            </Field>
+          </div>
+          <p className="muted small">
+            Only questions in these prompts can be tagged. Anything the AI's reply leaves out, or that is outside this range, keeps its current subject and topic.
+          </p>
 
           {!targets.length ? (
-            <div className="callout callout-warn"><AlertTriangle size={16} /> Every question already has a topic. Untick the box to retag them.</div>
+            <div className="callout callout-warn"><AlertTriangle size={16} /> No questions match these settings. Check the range, or untick “only questions without a real topic”.</div>
           ) : (
             <div className="tag-prompts">
               {chunks.map((chunk, i) => {
                 const label = chunks.length > 1 ? `Prompt ${i + 1} of ${chunks.length}` : "Prompt";
                 return (
                   <button
-                    key={`${i}-${chunkSize}-${onlyUntagged}`}
+                    key={`${i}-${chunkSize}-${onlyUntagged}-${rangeFrom}-${rangeTo}`}
                     type="button"
                     className={`btn ${copied.has(i) ? "btn-active" : ""}`}
                     onClick={() => copy(i, promptFor(i), label)}
@@ -486,10 +533,11 @@ export default function TagTopicsDialog({ paper, onClose }) {
       {step === 2 && (
         <div className="form-stack">
           <div className="stat-row">
-            <Stat label="Questions" value={rows.length} />
+            <Stat label="In this reply" value={rows.length - notInReply} />
             <Stat label="Matched" value={counts.ok} tone="ok" />
             <Stat label="Need a look" value={attention} tone={attention ? "warn" : undefined} />
             <Stat label="Will change" value={updates.length} tone="ok" />
+            <Stat label="Stay as they are" value={allQuestions.length - updates.length} />
           </div>
 
           <div className="tag-options">
@@ -501,7 +549,18 @@ export default function TagTopicsDialog({ paper, onClose }) {
               <input type="checkbox" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} />
               <span>Show only questions that need a look</span>
             </label>
+            {notInReply > 0 && (
+              <label className="check-row">
+                <input type="checkbox" checked={showUntouched} onChange={(e) => setShowUntouched(e.target.checked)} />
+                <span>List the {notInReply} not in this reply</span>
+              </label>
+            )}
           </div>
+          {allQuestions.length > updates.length && (
+            <p className="muted small">
+              Only questions this reply tags will change. The other {allQuestions.length - updates.length} keep their current subject and topic.
+            </p>
+          )}
 
           {updateSubject && sectionsChanged && (
             <details className="callout callout-warn tag-sections">
