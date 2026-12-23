@@ -95,6 +95,7 @@ export function uniquePaperId(base, existingIds) {
 
 export function paperTitle(paper) {
   if (!paper) return "";
+  if (paper.id === "custom") return "Custom exam";
   return (
     String(paper.title || "").trim() ||
     [paper.examGroup, paper.date, paper.shift].filter(Boolean).join(" · ") ||

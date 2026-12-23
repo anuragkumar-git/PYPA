@@ -561,7 +561,7 @@ export async function importPapers({
       }
 
       let attemptCount = 0;
-      const wantedAttempts = attempts.filter((a) => importedIds.has(a.paperId) || existingByLower.has(lower(a.paperId)));
+      const wantedAttempts = attempts.filter((a) => a.paperId === "custom" || importedIds.has(a.paperId) || existingByLower.has(lower(a.paperId)));
       if (wantedAttempts.length) {
         const have = new Set((await db.testAttempts.bulkGet(wantedAttempts.map((a) => a.id))).filter(Boolean).map((a) => a.id));
         const fresh = wantedAttempts.filter((a) => !have.has(a.id));
@@ -774,7 +774,9 @@ export async function readForExport({ paperIds = null, includeHistory = true } =
     attemptAnswers: [],
   };
   if (includeHistory) {
-    const attempts = (await db.testAttempts.toArray()).filter((a) => ids.has(a.paperId));
+    const attempts = (await db.testAttempts.toArray()).filter(
+      (a) => ids.has(a.paperId) || (!wanted && a.paperId === "custom"),
+    );
     const attemptIds = new Set(attempts.map((a) => a.id));
     result.attempts = attempts;
     result.attemptAnswers = (await db.testAttemptAnswers.toArray()).filter((a) => attemptIds.has(a.attemptId));

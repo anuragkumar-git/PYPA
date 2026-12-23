@@ -22,6 +22,8 @@ import {
   OptionList,
   QuestionStem,
 } from "../../components/QuestionView.jsx";
+import ScopePicker from "../papers/ScopePicker.jsx";
+import { CUSTOM_ID, filterByScope } from "../../lib/questionScope.js";
 import { saveExamAttempt } from "../../db.js";
 import { pinPaperImages } from "../../lib/imageStore.js";
 import { LABELS } from "../../lib/constants.js";
@@ -45,21 +47,37 @@ function asMinutes(value) {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : "";
 }
-function makeSections(questions, saved = []) {
+const CUSTOM_KEY = "pypa-custom-exam";
+const PARTS = ["Part A", "Part B", "Part C", "Part D"];
+
+function readCustomSettings() {
+  try {
+    return JSON.parse(localStorage.getItem(CUSTOM_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+
+// Stable pseudo-random rank, so a limited pick does not reshuffle on every render.
+const rank = (text) => [...text].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261) >>> 0;
+
+/** A section is a Part (grouped subjects) or else a single subject. Parts come first. */
+function makeSections(questions, saved = [], groups = {}) {
   const grouped = new Map();
   questions.forEach((q) => {
-    const name = q.subject || "General";
+    const subject = q.subject || "General";
+    const name = groups[subject] || subject;
     if (!grouped.has(name)) grouped.set(name, []);
     grouped.get(name).push(q);
   });
-  return [...grouped.entries()].map(([name, qs]) => {
-    const previous = saved.find((s) => s.name === name) || {};
-    return {
+  const order = (name) => (PARTS.includes(name) ? PARTS.indexOf(name) : PARTS.length);
+  return [...grouped.entries()]
+    .sort(([a], [b]) => order(a) - order(b))
+    .map(([name, qs]) => ({
       name,
-      questionIds: qs.map((q) => q.id),
-      durationMinutes: asMinutes(previous.durationMinutes),
-    };
-  });
+      questionIds: [...qs].sort((a, b) => (a.subject || "").localeCompare(b.subject || "")).map((q) => q.id),
+      durationMinutes: asMinutes(saved.find((s) => s.name === name)?.durationMinutes),
+    }));
 }
 function stopQuestionClock(answers, questionId, at = Date.now()) {
   if (!questionId || !answers?.[questionId]) return answers;
@@ -148,19 +166,32 @@ export default function ExamExperience({
     [questions],
   );
   const [paperId, setPaperId] = useState(initialPaperId || paperIds[0] || "");
-  const selectedPaper = papers.find((p) => p.id === paperId) || {};
-  const paperQuestions = useMemo(
+  const isCustom = paperId === CUSTOM_ID;
+  const selectedPaper = isCustom
+    ? { id: CUSTOM_ID, examSettings: readCustomSettings() }
+    : papers.find((p) => p.id === paperId) || {};
+  const [scopePapers, setScopePapers] = useState(() => new Set(questions.map((q) => q.paperId)));
+  const [picked, setPicked] = useState(() => new Set());
+  const [limit, setLimit] = useState("");
+  const [seed] = useState(() => String(Math.random()));
+  const scoped = useMemo(
     () =>
-      sortByNumber(
-        questions.filter((q) => q.paperId === paperId && isQuestionReady(q)),
-      ),
-    [questions, paperId],
+      isCustom
+        ? filterByScope(questions, scopePapers, picked)
+        : questions.filter((q) => q.paperId === paperId),
+    [questions, paperId, isCustom, scopePapers, picked],
   );
+  const paperQuestions = useMemo(() => {
+    const ready = scoped.filter(isQuestionReady);
+    if (!isCustom) return sortByNumber(ready);
+    const chosen = limit && limit < ready.length
+      ? [...ready].sort((a, b) => rank(seed + a.id) - rank(seed + b.id)).slice(0, limit)
+      : ready;
+    return [...chosen].sort((a, b) => a.paperId.localeCompare(b.paperId) || a.questionNumber - b.questionNumber);
+  }, [scoped, isCustom, limit, seed]);
   const excludedCount = useMemo(
-    () =>
-      questions.filter((q) => q.paperId === paperId).length -
-      paperQuestions.length,
-    [questions, paperId, paperQuestions],
+    () => scoped.length - scoped.filter(isQuestionReady).length,
+    [scoped],
   );
   const paperBilingual = useMemo(
     () => isBilingual(paperQuestions),
@@ -189,8 +220,9 @@ export default function ExamExperience({
   );
   const [saveDefaults, setSaveDefaults] = useState(false);
   const [language, setLanguage] = useState(savedSettings.language || "en");
+  const [groups, setGroups] = useState(savedSettings.groups || {});
   const [sections, setSections] = useState(() =>
-    makeSections(paperQuestions, savedSettings.sections),
+    makeSections(paperQuestions, savedSettings.sections, savedSettings.groups),
   );
   const [exam, setExam] = useState(null);
   const [now, setNow] = useState(Date.now());
@@ -419,6 +451,27 @@ export default function ExamExperience({
   }, [reviewAttempt]);
 
   useEffect(() => {
+    setSections((prev) =>
+      makeSections(paperQuestions, [...prev, ...(savedSettings.sections || [])], groups),
+    );
+  }, [paperQuestions, groups]);
+
+  // A mixed exam takes the source marking when all chosen papers agree on it.
+  const sourceMarks = isCustom
+    ? [...new Set(paperQuestions.map((q) => q.paperId))].map((id) => {
+        const m = resolveMarking(papers.find((p) => p.id === id) || {});
+        return `${m.positive}|${m.negative}`;
+      })
+    : [];
+  const marksKey = [...new Set(sourceMarks)].sort().join(",");
+  useEffect(() => {
+    if (!isCustom || !marksKey || marksKey.includes(",") || savedSettings.positiveMarks != null) return;
+    const [plus, minus] = marksKey.split("|").map(Number);
+    setPositive(plus);
+    setNegative(minus);
+  }, [marksKey, isCustom]);
+
+  useEffect(() => {
     setNavigation(
       savedSettings.sectionNavigation === "timed"
         ? "free"
@@ -431,7 +484,8 @@ export default function ExamExperience({
     setNegative(
       savedSettings.negativeMarks ?? resolveMarking(selectedPaper).negative,
     );
-    setSections(makeSections(paperQuestions, savedSettings.sections));
+    setGroups(savedSettings.groups || {});
+    setSections(makeSections(paperQuestions, savedSettings.sections, savedSettings.groups));
     setSaveDefaults(false);
     setLanguage(savedSettings.language || "en");
     setSetupError("");
@@ -487,22 +541,21 @@ export default function ExamExperience({
     }
   }, [exam]);
 
-  // Load every image of the running paper once so moving between questions never flashes.
+  // Load every image of the running exam once so moving between questions never flashes.
   useEffect(() => {
     if (!exam?.paperId) return undefined;
-    let unpin = null;
+    let releases = [];
     let cancelled = false;
-    pinPaperImages(exam.paperId)
-      .then((release) => {
-        if (cancelled) release();
-        else unpin = release;
-      })
-      .catch(() => {});
+    [...new Set(exam.questions.map((q) => q.paperId))].forEach((id) =>
+      pinPaperImages(id)
+        .then((release) => (cancelled ? release() : releases.push(release)))
+        .catch(() => {}),
+    );
     return () => {
       cancelled = true;
-      unpin?.();
+      releases.forEach((release) => release());
     };
-  }, [exam?.paperId]);
+  }, [exam?.id]);
 
   // Pause the active question clock while the tab is hidden, and resume only
   // when it becomes visible again. This avoids counting background time.
@@ -832,7 +885,11 @@ export default function ExamExperience({
     // not consume the user's first section time.
     if (saveDefaults) {
       try {
-        await onSavePaperSettings?.(paperId, {
+        const save = isCustom
+          ? (_, value) => localStorage.setItem(CUSTOM_KEY, JSON.stringify(value))
+          : onSavePaperSettings;
+        await save?.(paperId, {
+          groups,
           // Keep the user's non-timed preference for the case where they later
           // clear all section timers. Timed mode itself is derived at runtime.
           sectionNavigation: navigation,
@@ -872,7 +929,9 @@ export default function ExamExperience({
       };
     });
 
-    const first = paperQuestions[0];
+    const byId = new Map(paperQuestions.map((q) => [q.id, q]));
+    const ordered = configuredSections.flatMap((s) => s.questionIds.map((id) => byId.get(id)).filter(Boolean));
+    const first = ordered[0];
     const next = {
       id: `exam-${start}-${Math.random().toString(36).slice(2, 8)}`,
       paperId,
@@ -881,9 +940,9 @@ export default function ExamExperience({
         paperBilingual && paperLangs.includes(language) ? language : "en",
       startedAt: start,
       submittedAt: null,
-      questions: paperQuestions,
+      questions: ordered,
       answers: Object.fromEntries(
-        paperQuestions.map((q) => [
+        ordered.map((q) => [
           q.id,
           {
             answerIndex: null,
@@ -1488,7 +1547,7 @@ export default function ExamExperience({
           <div className="ex-setup">
             <div className="ex-setup-main">
               <div className="ex-card">
-                <h3>Paper</h3>
+                <h3>Questions</h3>
                 <Field label="Choose a paper">
                   {(id) => (
                     <select
@@ -1496,6 +1555,7 @@ export default function ExamExperience({
                       value={paperId}
                       onChange={(e) => setPaperId(e.target.value)}
                     >
+                      <option value={CUSTOM_ID}>Custom exam — mix papers &amp; topics</option>
                       {paperIds.map((id2) => (
                         <option key={id2} value={id2}>
                           {paperTitle(papers.find((p) => p.id === id2)) || id2}
@@ -1504,6 +1564,24 @@ export default function ExamExperience({
                     </select>
                   )}
                 </Field>
+                {isCustom && (
+                  <>
+                    <ScopePicker
+                      papers={paperIds.map((id2) => papers.find((p) => p.id === id2) || { id: id2 })}
+                      questions={questions}
+                      paperIds={scopePapers}
+                      setPaperIds={setScopePapers}
+                      picked={picked}
+                      setPicked={setPicked}
+                    />
+                    <Field label="Number of questions" hint="Blank = all. A smaller number picks at random.">
+                      {(id) => (
+                        <input id={id} type="number" min="1" inputMode="numeric" value={limit}
+                          onChange={(e) => setLimit(asMinutes(e.target.value))} />
+                      )}
+                    </Field>
+                  </>
+                )}
                 {excludedCount > 0 && (
                   <div className="callout callout-warn">
                     <AlertTriangle size={16} />
@@ -1511,7 +1589,7 @@ export default function ExamExperience({
                       {excludedCount} question
                       {excludedCount === 1 ? " is" : "s are"} left out because{" "}
                       {excludedCount === 1 ? "it needs" : "they need"} review.{" "}
-                      {onFixQuestions && (
+                      {onFixQuestions && !isCustom && (
                         <button
                           type="button"
                           className="link-btn"
@@ -1542,6 +1620,29 @@ export default function ExamExperience({
                     {paperLangs.map((c) => LANGUAGES[c].label).join(" and ")}.
                     You can switch language at any time during the exam.
                   </p>
+                </div>
+              )}
+
+              {(new Set(paperQuestions.map((q) => q.subject || "General")).size > 1) && (
+                <div className="ex-card">
+                  <details open={Object.keys(groups).length > 0 || undefined}>
+                    <summary><strong>Group subjects into parts</strong> (optional)</summary>
+                    <p className="muted small">Subjects in the same part form one section with one timer.</p>
+                    {[...new Set(paperQuestions.map((q) => q.subject || "General"))].sort().map((subject) => (
+                      <div className="ex-section-row" key={subject}>
+                        <strong>{subject}</strong>
+                        <select aria-label={`Part for ${subject}`} value={groups[subject] || ""}
+                          onChange={(e) => {
+                            const { [subject]: _old, ...rest } = groups;
+                            setGroups(e.target.value ? { ...rest, [subject]: e.target.value } : rest);
+                            setSetupError("");
+                          }}>
+                          <option value="">Own section</option>
+                          {PARTS.map((part) => <option key={part}>{part}</option>)}
+                        </select>
+                      </div>
+                    ))}
+                  </details>
                 </div>
               )}
 
@@ -1676,11 +1777,13 @@ export default function ExamExperience({
                   </Field>
                 </div>
                 <p className="muted small">
-                  {paperMarking.isDefault
+                  {isCustom
+                    ? (marksKey.includes(",") ? "The chosen papers use different marking. These values apply to every question. " : "These values apply to every question. ")
+                    : paperMarking.isDefault
                     ? "This paper has no marking scheme, so the default is used: "
                     : "The source paper used "}
-                  +{formatMarks(paperMarking.positive)} / −
-                  {formatMarks(paperMarking.negative)}.
+                  {!isCustom && <>+{formatMarks(paperMarking.positive)} / −
+                  {formatMarks(paperMarking.negative)}.</>}
                 </p>
               </div>
             </div>
@@ -1734,7 +1837,7 @@ export default function ExamExperience({
                     checked={saveDefaults}
                     onChange={(e) => setSaveDefaults(e.target.checked)}
                   />
-                  <span>Remember these settings for this paper</span>
+                  <span>Remember these settings</span>
                 </label>
                 {setupError && (
                   <p className="field-error" role="alert">
@@ -1743,8 +1846,8 @@ export default function ExamExperience({
                 )}
                 {!paperQuestions.length && (
                   <p className="field-error" role="alert">
-                    <AlertTriangle size={14} /> This paper has no exam-ready
-                    questions yet.
+                    <AlertTriangle size={14} /> There are no exam-ready
+                    questions in this selection.
                   </p>
                 )}
                 <button

@@ -107,6 +107,7 @@ function Shell() {
       library.ready &&
       !library.error &&
       activeExam &&
+      activeExam.paperId !== "custom" &&
       !library.papers.some((p) => p.id === activeExam.paperId)
     ) {
       clearActiveExam();

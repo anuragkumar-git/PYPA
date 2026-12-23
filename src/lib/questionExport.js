@@ -9,8 +9,6 @@ const isRemote = (ref) => /^(https?:|data:)/i.test(ref);
 const clean = (html, text) => (htmlToText(html) || String(text || "")).trim();
 const squash = (s) => s.replace(/\s+/g, " ").toLowerCase();
 
-export const topicKey = (q) => JSON.stringify([q.subject || "", q.topic || ""]);
-
 /** Plain, AI-friendly record. `ref` maps a stored image path to its place in the export. */
 function toRecord(q, paperTitle, { lang, answers, notes }, ref) {
   const t = (lang === "gu" && q.translations?.gu) || null;

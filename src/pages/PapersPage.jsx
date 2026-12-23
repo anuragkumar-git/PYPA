@@ -171,7 +171,7 @@ export default function PapersPage({ onAdd, onAttempt, activeExam, onResume, onD
       .sort(SORTS[sort].fn);
   }, [library.paperList, search, sort]);
 
-  const activePaper = activeExam && library.paperList.find((p) => p.id === activeExam.paperId);
+  const activePaper = activeExam && (activeExam.paperId === "custom" ? { displayTitle: "Custom exam" } : library.paperList.find((p) => p.id === activeExam.paperId));
 
   return (
     <div className="page">
@@ -188,6 +188,11 @@ export default function PapersPage({ onAdd, onAttempt, activeExam, onResume, onD
           {library.papers.length > 0 && (
             <button type="button" className="btn" onClick={() => actions.startExport()}>
               <Download size={16} /> Export questions
+            </button>
+          )}
+          {library.papers.length > 0 && (
+            <button type="button" className="btn" onClick={() => onAttempt("custom")}>
+              <Play size={16} /> Custom exam
             </button>
           )}
           <button type="button" className="btn btn-primary" onClick={() => onAdd()}>

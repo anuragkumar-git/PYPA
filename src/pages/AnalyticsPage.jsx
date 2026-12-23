@@ -336,6 +336,7 @@ export default function AnalyticsPage({ paperId = null, embedded = false, onRevi
           <div className="head-actions">
             <select aria-label="Filter by paper" value={paperFilter} onChange={(e) => setPaperFilter(e.target.value)}>
               <option value="">All papers</option>
+              <option value="custom">Custom exam</option>
               {library.paperList.map((p) => <option key={p.id} value={p.id}>{p.displayTitle}</option>)}
             </select>
             <button type="button" className="btn" onClick={load} disabled={loading}><RefreshCw size={15} /> Refresh</button>
