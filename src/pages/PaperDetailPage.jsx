@@ -301,6 +301,7 @@ export default function PaperDetailPage({
       )}
       {actions.editDialog}
       {actions.tagDialog}
+      {actions.exportDialog}
     </div>
   );
 }

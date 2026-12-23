@@ -6,6 +6,7 @@ import Menu from "../ui/Menu.jsx";
 import { Chip, EmptyState, Progress, SearchInput } from "../ui/Primitives.jsx";
 import { BookOpen, Download, FileJson, FileText, Link2, Pencil, Play, Plus, Tags, Trash2 } from "../ui/icons.js";
 import TagTopicsDialog from "../features/papers/TagTopicsDialog.jsx";
+import ExportQuestionsDialog from "../features/papers/ExportQuestionsDialog.jsx";
 import EditPaperDialog from "../features/papers/EditPaperDialog.jsx";
 import { downloadBundle } from "../lib/bundle.js";
 import { formatClock, formatExamDate, percent, pluralize } from "../lib/format.js";
@@ -31,6 +32,8 @@ export function usePaperActions() {
   const navigate = useNavigate();
   const [editing, setEditing] = useState(null);
   const [tagging, setTagging] = useState(null);
+
+  const [exporting, setExporting] = useState(null); // { paperId } | null
 
   const exportPaper = async (paper) => {
     try {
@@ -67,13 +70,17 @@ export function usePaperActions() {
 
   const tagDialog = tagging && <TagTopicsDialog paper={tagging} onClose={() => setTagging(null)} />;
 
-  return { exportPaper, removePaper, startEdit: setEditing, startTagging: setTagging, editDialog, tagDialog, navigate };
+  const exportDialog = exporting && <ExportQuestionsDialog paperId={exporting.paperId} onClose={() => setExporting(null)} />;
+  const startExport = (paperId = null) => setExporting({ paperId });
+
+  return { startExport, exportDialog, exportPaper, removePaper, startEdit: setEditing, startTagging: setTagging, editDialog, tagDialog, navigate };
 }
 
 export function paperMenuItems(paper, actions, { onDeleted } = {}) {
   return [
     { label: "Edit details", icon: Pencil, onClick: () => actions.startEdit(paper) },
     { label: "Tag subjects & topics", icon: Tags, onClick: () => actions.startTagging(paper) },
+    { label: "Export questions", icon: FileText, onClick: () => actions.startExport(paper.id) },
     { label: "Export backup", icon: Download, onClick: () => actions.exportPaper(paper) },
     {
       label: "Delete paper",
@@ -177,9 +184,16 @@ export default function PapersPage({ onAdd, onAttempt, activeExam, onResume, onD
               : "Your question papers live here, on your device."}
           </p>
         </div>
-        <button type="button" className="btn btn-primary" onClick={() => onAdd()}>
-          <Plus size={16} /> Add paper
-        </button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {library.papers.length > 0 && (
+            <button type="button" className="btn" onClick={() => actions.startExport()}>
+              <Download size={16} /> Export questions
+            </button>
+          )}
+          <button type="button" className="btn btn-primary" onClick={() => onAdd()}>
+            <Plus size={16} /> Add paper
+          </button>
+        </div>
       </header>
 
       {activeExam && (
@@ -246,6 +260,7 @@ export default function PapersPage({ onAdd, onAttempt, activeExam, onResume, onD
       )}
       {actions.editDialog}
       {actions.tagDialog}
+      {actions.exportDialog}
     </div>
   );
 }
