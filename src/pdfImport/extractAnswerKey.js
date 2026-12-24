@@ -18,6 +18,7 @@
  */
 import { readTextRuns } from './pdfRuns.js';
 import { cropQuestionFigures } from './figures.js';
+import { readImageRects, unionRect, imagesBetween } from './imageRects.js';
 import { rasterizePage, releaseRaster, buildInk, inkBBox, rowProfile, quietestRow, frameColumn, colourCensus, cropToBlob } from './imageCrop.js';
 import {
   splitHiddenText, buildLines, linesToText, linesToHtml, hasIndic, isChromeLine, isGreen, isRed, factorOutPassages,
@@ -34,6 +35,11 @@ const MAXTIME = /^Maximum\s*Instruction\s*Time\s*:/i;
 const SEC_DEFAULT = /^Is\s*Section\s*Default\s*\??\s*:/i;
 const TITLE = /^Question\s*Paper\s*Preview/i;
 const GUJ = /[઀-૿]/g;
+// shared comprehension, printed BEFORE its questions:
+//   "Question Id : N Sub Question Shuffling Allowed : …" / "Question Numbers : (81 to 85)" / passage / "Sub questions"
+const PASSAGE_HEAD = /^Question\s*Id\s*:\s*(\d+)\s*(Sub\s*Question|Group\s*Comprehension)/i;
+const PASSAGE_RANGE = /Question\s*Numbers\s*:\s*\(?\s*(\d+)\s*(?:to|-|–)\s*(\d+)/i;
+const PASSAGE_END = /^Sub\s*questions\s*:?$/i;
 
 const norm = (s) => s.replace(/\s*\|\s*/g, ' ').replace(/\s+/g, ' ').trim();
 const median = (a) => { const s = [...a].sort((p, q) => p - q); return s.length ? s[Math.floor(s.length / 2)] : null; };
@@ -117,6 +123,25 @@ function scanPage(P, S) {
   const L = P.lines;
   for (let i = 0; i < L.length; i++) {
     const line = L[i], t = line.t, next = L[i + 1];
+    const head = t.match(PASSAGE_HEAD);
+    if (head) {
+      S.passage = { qid: head[1], from: null, to: null, lines: [], images: [], open: true, inBody: false };
+      S.passages.push(S.passage);
+      S.block = null; S.opt = null; S.mode = 'passage';
+      P.items.push({ kind: 'boundary', line });                  // the last option of the question above ends here
+      continue;
+    }
+    if (S.mode === 'passage') {
+      const p = S.passage, range = !p.inBody && t.match(PASSAGE_RANGE);
+      if (range) { p.from = +range[1]; p.to = +range[2]; p.inBody = true; P.items.push({ kind: 'boundary', line, passageStart: p }); continue; }
+      if (PASSAGE_END.test(t)) { p.open = false; S.mode = 'meta'; P.items.push({ kind: 'boundary', line }); continue; }
+      if (!QNUM.test(t)) {
+        if (p.inBody) { p.lines.push(line); P.items.push({ kind: 'passage', passage: p, line }); }
+        else P.items.push({ kind: 'skip', line });               // "Type : NonMatrix"
+        continue;
+      }
+      p.open = false;
+    }
     if (MAXTIME.test(t) || SEC_DEFAULT.test(t)) { P.items.push({ kind: 'skip', line }); continue; }
 
     const centered = Math.abs((line.x0 + line.x2) / 2 - P.pageW / 2) < 0.05 * P.pageW;
@@ -129,11 +154,14 @@ function scanPage(P, S) {
     const m = t.match(QNUM);
     if (m) {
       const block = { num: +m[1], qid: m[2], section: S.section, pageNo: P.pageNo, y: line.y, qLines: [], options: [], images: [], figures: [], snapshots: [] };
+      // sub-questions of the comprehension above; the first number outside its range ends the set
+      if (S.passage && block.num >= S.passage.from && block.num <= S.passage.to) block.passage = S.passage;
+      else S.passage = null;
       S.blocks.push(block); S.block = block; S.opt = null; S.mode = 'question';
       P.items.push({ kind: 'anchor', block, line });
       continue;
     }
-    if (!S.block) { if (!S.blocks.length) S.header.push(t); P.items.push({ kind: 'skip', line }); continue; }
+    if (!S.block) { if (!S.blocks.length && !S.passages.length) S.header.push(t); P.items.push({ kind: 'skip', line }); continue; }
     if (OPTS.test(t)) { S.mode = 'options'; P.items.push({ kind: 'optlabel', block: S.block, line }); continue; }
     if (S.mode === 'question') { S.block.qLines.push(line); P.items.push({ kind: 'q', block: S.block, line }); continue; }
 
@@ -156,6 +184,7 @@ async function cropPage(page, P, scale, snapshots, trusted = false) {
   // 'auto' = a snapshot of Indic text only when the extracted text cannot be trusted (no /ActualText); trusted text needs no picture
   const wantSnap = (hasIndicText) => snapshots === 'always' || (snapshots === 'auto' && !trusted && hasIndicText);
   const R = await rasterizePage(page, scale);
+  const pictures = P.pictures;
   const soft = P.allRuns.map((r) => box(r));
   for (const it of P.items) if (it.kind === 'opt') soft.push(iconCell(it.id, it.line));
   buildInk(R, P.hard, soft);
@@ -164,28 +193,53 @@ async function cropPage(page, P, scale, snapshots, trusted = false) {
 
   const pageProf = rowProfile(R, R.dark, { x0: 0, x1: rightEdge, y0: P.topLimit, y1: P.bottomLimit });
 
-  // a group = the part of one block that lies on this page (blocks start at an anchor or continue from the previous page)
+  // a group = the part of one block (or of one comprehension passage) that lies on this page
   const groups = [];
+  // a passage that runs over a page break has no "Question Numbers" line on the following page: it starts at the top
+  let passageTop = P.topLimit;
   for (const it of P.items) {
     if (it.kind === 'skip') continue;
     let g = groups[groups.length - 1];
-    if (it.kind === 'section') { groups.push({ boundary: it, items: [] }); continue; }
-    if (!g || g.boundary || g.block !== it.block || it.kind === 'anchor') groups.push((g = { block: it.block, items: [] }));
+    if (it.kind === 'section' || it.kind === 'boundary') { groups.push({ boundary: it, items: [] }); continue; }
+    if (it.kind === 'passage') {
+      if (!g || g.passage !== it.passage) groups.push((g = { passage: it.passage, top: passageTop, items: [] }));
+    } else if (!g || g.boundary || g.block !== it.block || it.kind === 'anchor') groups.push((g = { block: it.block, items: [] }));
     g.items.push(it);
+  }
+  // passage groups start below their "Question Numbers" line, even when the passage is only a picture (no text lines)
+  for (let gi = 0; gi < groups.length; gi++) {
+    const start = groups[gi].boundary?.passageStart;
+    if (!start) continue;
+    const top = groups[gi].boundary.line.y + 0.5 * groups[gi].boundary.line.fs;
+    if (groups[gi + 1]?.passage === start) groups[gi + 1].top = top;
+    else groups.splice(gi + 1, 0, { passage: start, top, items: [] });
   }
 
   for (let gi = 0; gi < groups.length; gi++) {
     const g = groups[gi];
     if (g.boundary) continue;
-    const b = g.block, nextG = groups[gi + 1];
-    const endY = nextG ? rowTop((nextG.boundary ?? nextG.items[0]).line) - 1.5 : P.bottomLimit;
+    const nextG = groups[gi + 1];
+    const nextLine = nextG && (nextG.boundary ?? nextG.items[0])?.line;
+    const endY = nextLine ? rowTop(nextLine) - 1.5 : P.bottomLimit;
+
+    if (g.passage) {
+      const region = { x0: 0, x1: rightEdge, y0: g.top, y1: endY };
+      if (region.y1 - region.y0 > 2) {
+        const lines = g.items.map((i) => i.line);
+        if (lines.length) region.x0 = Math.max(0, Math.min(...lines.map((l) => l.x0)) - 1.5);
+        for (const f of await cropQuestionFigures(R, region, lines, imagesBetween(pictures, region.y0, region.y1))) g.passage.images.push(f.image);
+      }
+      continue;
+    }
+    const b = g.block;
     const anchor = g.items[0].kind === 'anchor' ? g.items[0] : null;
     const optLabel = g.items.find((i) => i.kind === 'optlabel');
     const qItems = g.items.filter((i) => i.kind === 'q');
     const optItems = g.items.filter((i) => i.kind === 'opt');
     const yTop = anchor ? anchor.line.y + 0.5 * anchor.line.fs : P.topLimit;
     const firstOptTop = optItems[0] ? rowTop(optItems[0].line) - 0.3 : endY;
-    const qEnd = optLabel ? rowTop(optLabel.line) - 0.3 : Math.min(firstOptTop, endY);
+    // "Options :" has no tall letters: cutting any higher above it would shave the bottom edge off a figure
+    const qEnd = optLabel ? optLabel.line.y - 0.8 * optLabel.line.fs : Math.min(firstOptTop, endY);
 
     // ---- question: text boxes are masked, so whatever ink is left in the region is a figure / formula image ------------
     if (anchor || qItems.length || optLabel) {
@@ -195,7 +249,7 @@ async function cropPage(page, P, scale, snapshots, trusted = false) {
         const qLines = qItems.map((i) => i.line), qRuns = qLines.flatMap((l) => l.runs);
         const qInk = inkBBox(R, R.resid, qRegion);     // still used by the whole-question snapshot below
         // every picture is cropped on its own and remembers its place between the text lines (tokens index into b.images)
-        for (const f of await cropQuestionFigures(R, qRegion, qLines)) {
+        for (const f of await cropQuestionFigures(R, qRegion, qLines, imagesBetween(pictures, yTop, optLabel ? optLabel.line.y : qEnd))) {
           f.index = b.images.length;
           f.pg = P.pageNo;
           b.images.push(f.image);
@@ -218,17 +272,34 @@ async function cropPage(page, P, scale, snapshots, trusted = false) {
     // rows are cut where the ink is quietest between two option baselines (same idea as the response-sheet importer):
     // text rows, wrapped rows and image-only rows that touch each other all separate correctly this way
     const rowsOf = optItems.map((it, k) => g.items.slice(g.items.indexOf(it), optItems[k + 1] ? g.items.indexOf(optItems[k + 1]) : undefined));
-    const yStart = Math.max(optItems[0] ? rowTop(optItems[0].line) - 0.5 : yTop, optLabel ? optLabel.line.y + 0.45 * optLabel.line.fs : yTop);
+    // The id sits on the BOTTOM line of a picture option, so the first row does not start at the id: it starts right under
+    // whatever is printed above it ("Options :", a wrapped line of the previous option) or at the top of the page
+    const firstAt = optItems[0] ? g.items.indexOf(optItems[0]) : 0;
+    const above = g.items.slice(0, firstAt).filter((i) => i.kind !== 'anchor').pop() ?? (anchor && firstAt ? anchor : null);
+    const yStart = above ? above.line.y + 0.3 * above.line.fs : yTop;
+    // every picture below yStart belongs to the first option whose id line is not above the picture's middle
+    const rowBottom = (k) => Math.max(...rowsOf[k].map((r) => r.line.y + 0.6 * r.line.fs));
+    const owned = optItems.map(() => []);
+    for (const pic of imagesBetween(pictures, yStart - 1, endY)) {
+      const k = optItems.findIndex((_, j) => (pic.y0 + pic.y1) / 2 <= rowBottom(j));
+      if (k >= 0 && pic.x0 > optItems[k].id.x2) owned[k].push(pic);
+    }
     const prof = optItems.length ? rowProfile(R, R.dark, { x0: Math.min(...optItems.map((i) => i.id.x)) - 1, x1: rightEdge, y0: yStart, y1: endY }, optItems.map((i) => iconCell(i.id, i.line))) : null;
     const cuts = optItems.slice(1).map((it, k) => quietestRow(prof, Math.max(...rowsOf[k].map((r) => r.line.y)) + 1, it.line.y - 1));
     for (let k = 0; k < optItems.length; k++) {
       const it = optItems[k];
-      const y0 = k ? cuts[k - 1] : yStart, y1 = k < cuts.length ? cuts[k] : endY;
+      const picture = unionRect(...owned[k]);
+      let y0 = k ? cuts[k - 1] : yStart, y1 = k < cuts.length ? cuts[k] : endY;
+      // a cut never goes through a picture: keep the whole of our own, stay out of the neighbours'
+      const prevPic = k ? unionRect(...owned[k - 1]) : null, nextPic = unionRect(...(owned[k + 1] ?? []));
+      if (prevPic) y0 = Math.max(y0, prevPic.y1);
+      if (nextPic) y1 = Math.min(y1, nextPic.y0);
+      if (picture) { y0 = Math.min(y0, picture.y0); y1 = Math.max(y1, picture.y1); }
       const rowItems = rowsOf[k];
       const rowRuns = rowItems.flatMap((r) => (r.kind === 'opt' ? it.id.runs : r.line.runs));
       const cell = iconCell(it.id, it.line);
       const region = { x0: it.id.x - 1, x1: rightEdge, y0, y1 };
-      const ink = inkBBox(R, R.resid, region);
+      const ink = unionRect(inkBBox(R, R.resid, region), picture);
       const image = ink ? await cropToBlob(R, ink, { pad: 2, clip: region, avoid: [...rowRuns.map((r) => box(r, 1.0, 0.3)), cell] }) : null;
       const icon = colourCensus(R, cell);
       let snapshot = null;
@@ -275,7 +346,7 @@ export async function extractAnswerKey(source, opts = {}) {
   const aborted = () => { if (signal?.aborted) throw new DOMException('Import cancelled', 'AbortError'); };
 
   // ---------- pass A: structure of the whole document -------------------------------------------------------
-  const S = { section: null, block: null, opt: null, mode: 'meta', blocks: [], header: [] };
+  const S = { section: null, block: null, opt: null, mode: 'meta', blocks: [], header: [], passage: null, passages: [] };
   const pages = [];
   for (let n = 1; n <= doc.numPages; n++) {
     aborted();
@@ -299,8 +370,9 @@ export async function extractAnswerKey(source, opts = {}) {
   // ---------- pass B: images / snapshots / tick colours, page by page -------------------------------------------
   for (const P of pages) {
     aborted();
-    if (!P.items.some((i) => i.block)) continue;
+    if (!P.items.some((i) => i.block || i.passage || i.passageStart)) continue;
     const page = await doc.getPage(P.pageNo);
+    P.pictures = await readImageRects(page, lib, P.allRuns.filter((r) => r.color.some((c) => c < 250)));
     await cropPage(page, P, scale, snapshots, P.actualTextUsed > 0);
     page.cleanup();
     onProgress?.({ page: P.pageNo, pages: doc.numPages, questions: new Set(S.blocks.map((b) => b.qid)).size });
@@ -340,7 +412,7 @@ export async function extractAnswerKey(source, opts = {}) {
     const lang = !letters ? 'unknown' : guj / letters >= 0.3 ? 'gu' : 'en';
     return { b, number: b.num, qid: b.qid, section: b.section, pageNo: b.pageNo, y: b.y, text, html, images: b.images, snapshot: b.snapshots[0] ?? null, extraSnapshots: b.snapshots.slice(1),
       imageHasText: b.figures.map((f) => f.covers.length > 0),        // false = a pure picture (equation, diagram), true = the crop also holds printed words / a table's text
-      options, correct: correct.length === 1 ? correct[0].label : null, flags, lang };
+      options, correct: correct.length === 1 ? correct[0].label : null, flags, lang, passage: b.passage ?? null };
   });
 
   // ---------- pair the two printings of every question (same Question Id) -----------------------------------------
@@ -360,6 +432,31 @@ export async function extractAnswerKey(source, opts = {}) {
     const [lo, hi] = RANK[a.lang] <= RANK[b.lang] ? [a, b] : [b, a];             // English first, Gujarati second — whatever the order in the file
     if (lo.lang === 'unknown' || hi.lang === 'unknown') return { main: a, guj: bilingual.has(a.section) ? b : null };
     return { main: lo, guj: hi };
+  };
+
+  // ---------- shared comprehension passages (both printings carry the same Question Id) ----------------------
+  const passageText = (p) => {
+    const limit = Math.max(...p.lines.map((l) => l.x2), 0);
+    return fix(linesToText(p.lines, limit)).trim();
+  };
+  const passages = [];
+  const passageByQid = new Map();
+  const passageFor = (view) => {
+    const src = view?.passage;
+    if (!src) return null;
+    let entry = passageByQid.get(src.qid);
+    if (!entry) {
+      // one entry per language; English is the main text when the two printings differ in language
+      const prints = S.passages.filter((p) => p.qid === src.qid && (p.lines.length || p.images.length))
+        .map((p) => { const text = passageText(p); const letters = (text.match(/\p{L}/gu) || []).length; return { text, images: p.images, gu: letters > 0 && (text.match(GUJ) || []).length / letters >= 0.3 }; });
+      if (!prints.length) return null;
+      const main = prints.find((p) => !p.gu) ?? prints[0];
+      const other = prints.find((p) => p.gu !== main.gu);
+      entry = { id: `p${passages.length + 1}`, text: main.text, images: main.images, guj: other ? { text: other.text, images: other.images } : null };
+      passages.push(entry);
+      passageByQid.set(src.qid, entry);
+    }
+    return entry;
   };
 
   const questions = [];
@@ -387,9 +484,11 @@ export async function extractAnswerKey(source, opts = {}) {
       }
     }
     const correct = options.filter((o) => o.isCorrect);
+    const passage = passageFor(grp.find((v) => v.passage));
+    if (passage?.guj && gujView) gujView.passage = passage.guj;
     questions.push({
       id: `q${questions.length + 1}`, number: main.number, section: main.section ?? null, type: 'MCQ', sourceId: main.qid,
-      passage: null, passageId: null, text: main.text, html: main.html, images: main.images, imageHasText: main.imageHasText, snapshot: main.snapshot,
+      passage: passage?.text ?? null, passageId: passage?.id ?? null, text: main.text, html: main.html, images: main.images, imageHasText: main.imageHasText, snapshot: main.snapshot,
       options: options.map(({ label, text, html, image, snapshot, isCorrect, sourceId }) => ({ label, text, html, image, snapshot, isCorrect, sourceId })),
       correct: correct.length === 1 ? correct[0].label : null, candidateChoice: null, status: null,
       flags, lang: main.lang, guj: gujView, pageNo: main.pageNo,
@@ -397,7 +496,7 @@ export async function extractAnswerKey(source, opts = {}) {
   }
   const meta = parseKeyHeader(S.header);
   questions.forEach((q) => { q.section = q.section ?? meta.subject ?? null; });
-  factorOutPassages(questions);
+  factorOutPassages(questions.filter((q) => !q.passageId));      // passages repeated inside each question
 
   const sections = [];
   for (const q of questions) {
@@ -413,6 +512,6 @@ export async function extractAnswerKey(source, opts = {}) {
       ...(opts.debug ? { fonts: pages.flatMap((P) => P.fontsSeen) } : {}) },       // debug: bold / italic verdict per font
 
     title: meta.paperName || meta.subject || fileName || 'Imported answer key',
-    meta, sections, passages: [], questions, warnings,
+    meta, sections, passages: passages.map(({ id, text, images }) => ({ id, text, images })), questions, warnings,
   };
 }

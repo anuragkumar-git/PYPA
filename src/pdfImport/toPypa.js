@@ -186,8 +186,12 @@ export function toPypaQuestionBank(paper, paperId) {
     const optionGujHtml = Array.from({ length: 4 }, (_, i) => (clean(guj?.options?.[i]?.text) ? clean(guj.options[i].html) : ""));
     // a question that is itself Gujarati has no *second* language: only English questions get a Gujarati translation
     const questionLang = raw.lang === "gu" || detectLang([raw.text, ...rawOptions.map((o) => o?.text)].join(" ")) === "gu" ? "gu" : "en";
+    const gujPassageImagePaths = (guj?.passage?.images || [])
+      .map((image, imageIndex) => registerImage(image, `passage-${raw.passageId}-guj-${imageIndex + 1}`))
+      .filter(Boolean);
     const translation = guj && questionLang !== "gu" && (clean(guj.text) || allGujImagePaths.length)
       ? {
+        ...(guj.passage ? { comprehension: clean(guj.passage.text), comprehensionImages: gujPassageImagePaths } : {}),
         question: clean(guj.text),
         // a whole-question snapshot replaces the html (its [[QUESTION_IMAGE_n]] tokens would be shifted by the snapshot)
         questionHtml: guj.snapshot ? "" : clean(guj.html),

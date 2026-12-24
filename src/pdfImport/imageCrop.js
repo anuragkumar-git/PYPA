@@ -180,6 +180,16 @@ export function colourCensus(R, rect) {
   return { green, red };
 }
 
+/** Is most of the outline light grey? Then it is a chart / photo with its own background, which whitening would speckle. */
+function hasShadedBackground(R, rect) {
+  const p = px(R, rect);
+  let shaded = 0, total = 0;
+  const look = (x, y) => { const v = R.lum[y * R.w + x]; total++; if (v > 150 && v < 248) shaded++; };
+  for (let x = p.x0 + 2; x < p.x1 - 2; x++) { look(x, p.y0 + 2); look(x, p.y1 - 3); }
+  for (let y = p.y0 + 2; y < p.y1 - 2; y++) { look(p.x0 + 2, y); look(p.x1 - 3, y); }
+  return total > 0 && shaded > 0.6 * total;
+}
+
 /**
  * Crop `rect` (points) out of the rendered page as a PNG blob. Padding never grows into neighbouring text
  * (`avoid`) and never leaves the cell (`clip`). The pale-pink site watermark is wiped to white.
@@ -206,7 +216,7 @@ export async function cropToBlob(R, rect, { pad = 2, clip = null, avoid = [], wh
   for (const wo of whiteout) {    // e.g. the tick/cross icon and the "A." label next to an option
     octx.fillRect(wo.x0 * R.scale - p.x0, wo.y0 * R.scale - p.y0, (wo.x1 - wo.x0) * R.scale, (wo.y1 - wo.y0) * R.scale);
   }
-  if (removeWatermark) {
+  if (removeWatermark && !hasShadedBackground(R, rect)) {
     const img = octx.getImageData(0, 0, out.width, out.height), d = img.data;
     for (let i = 0; i < d.length; i += 4) {
       const rr = d[i], g = d[i + 1], b = d[i + 2];

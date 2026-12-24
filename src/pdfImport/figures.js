@@ -27,7 +27,7 @@ const overlapV = (ln, a) => Math.min(ln.y + 0.25 * ln.fs, a.y1) - Math.max(ln.y 
  *          `covers` = text lines that are part of the picture (a table's own text, words beside a formula …).
  *          Their text is NOT repeated in the html; the picture stands in for them.
  */
-export async function cropQuestionFigures(R, region, lines) {
+export async function cropQuestionFigures(R, region, lines, images = []) {
   if (!(region.y1 - region.y0 > 2)) return [];
   const dom = lines.length ? [...lines].map((l) => l.fs).sort((a, b) => a - b)[Math.floor(lines.length / 2)] : 10;
   const gap = Math.max(2, Math.round(0.5 * dom * R.scale));       // bridge blank rows inside one figure (table rows, diagram labels)
@@ -39,6 +39,9 @@ export async function cropQuestionFigures(R, region, lines) {
     const ink = inkBBox(R, R.resid, { x0: region.x0, x1: region.x1, y0: band.y0, y1: band.y1 });
     if (ink) figs.push({ ink, rect: { ...ink }, covers: new Set(), mixed: false });
   }
+  // an embedded picture is one figure as a whole (chart title, axis labels, pale areas and all): the ink pieces inside
+  // it overlap its rectangle and are merged into it below
+  for (const b of images) figs.push({ ink: { ...b }, rect: { ...b }, covers: new Set(), mixed: false });
   if (!figs.length) return [];
 
   const runs = lines.flatMap((l) => l.runs);

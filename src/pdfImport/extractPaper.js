@@ -10,6 +10,7 @@
  */
 import { readTextRuns } from './pdfRuns.js';
 import { cropQuestionFigures } from './figures.js';
+import { readImageRects, unionRect, imagesBetween } from './imageRects.js';
 import { rasterizePage, releaseRaster, buildInk, inkBBox, rowProfile, bandsOf, isRuleBand, quietestRow, frameColumn, colourCensus, cropToBlob } from './imageCrop.js';
 import {
   splitHiddenText, buildLines, splitSegments, linesToText, linesToHtml, parseHeader, factorOutPassages, hasIndic,
@@ -139,6 +140,7 @@ export async function extractPaper(source, opts = {}) {
     const trusted = P.actualTextUsed > 0;      // text came from /ActualText: exact, no picture needed
     const wantSnap = (indic) => snapshots === 'always' || (snapshots === 'auto' && !trusted && indic);
     const R = await rasterizePage(page, scale);
+    const pictures = await readImageRects(page, lib, P.runs);
     // soft masks: every piece of text + the tick/cross icon cells
     const soft = P.allRuns.map((r) => box(r, 1.15, 0.4));
     const optLabelsByBlock = [];
@@ -149,8 +151,11 @@ export async function extractPaper(source, opts = {}) {
     for (let k = 0; k < P.qLabels.length; k++) {
       const q = P.qLabels[k];
       const nextY = P.qLabels[k + 1]?.y ?? Infinity;
-      const blockEnd = Number.isFinite(nextY) ? nextY - 1.15 * q.fs - 2.5 : R.pageH - 6;
+      let blockEnd = Number.isFinite(nextY) ? nextY - 1.15 * q.fs - 2.5 : R.pageH - 6;
       const ans = P.lines.map((l) => l.segs[0]).find((s) => s && s.text.trim() === 'Ans' && s.x < P.pageW * 0.3 && s.y > q.y && s.y < nextY);
+      // "Comprehension: … SubQuestion No : 87" printed above the NEXT label is not part of this question's last option
+      const nextPre = ans && P.lines.find((l) => l.y > ans.y && l.y < nextY && /^(Comprehension\b|Sub\s*Question\s*No)/i.test(l.text));
+      if (nextPre) blockEnd = Math.min(blockEnd, nextPre.y - 1.15 * nextPre.fs - 2);
       if (!ans) { warnings.push(`Q.${q.num}: "Ans" row not found on page ${pageNo} — skipped (question may continue on the next page)`); continue; }
       // option labels: first segment after the Ans label column, consecutive A,B,C… or 1,2,3…
       const cand = P.lines
@@ -188,7 +193,10 @@ export async function extractPaper(source, opts = {}) {
       const optColX = Math.min(optX, qTextX, iconLeftX); // wrapped option lines return to the cell's left margin
 
       // right limit: a tall dark vertical rule (page frame) if there is one, else the page margin
-      const frameX = frameColumn(R, R.dark, optX + 40, R.pageW - 2, q.y, Math.min(blockEnd, q.y + 120), 0.6);
+      // It has to run from the question number down to the last option: a shorter rule (mirror line "MN", table or figure
+      // border) is part of a picture, and cutting there would chop off the right side of the question and options
+      const lowest = labels.length ? Math.max(...labels.map((l) => l.y)) : ans.y;
+      const frameX = frameColumn(R, R.dark, optX + 40, R.pageW - 2, q.y, lowest, 0.9);
       const rightEdge = (frameX ?? R.pageW - 10) - 1;
 
       // ---- comprehension passage printed above the label ("Comprehension: …" + "SubQuestion No : 66") --------
@@ -265,6 +273,12 @@ export async function extractPaper(source, opts = {}) {
           });
           if (best >= 0 && bestGap <= 0.8 * ans.fs) take(best, band.y0, band.y1);
         }
+        // a picture printed beside an option label (label at its middle or its bottom line) is that option, in full
+        labels.forEach((l, j) => {
+          const own = unionRect(...pictures.filter((b) => b.x0 > l.x && l.y - 3 >= b.y0 && l.y - 3 <= b.y1 + 4));
+          l.picture = own;
+          if (own) ext[j] = { y0: Math.min(own.y0, l.y - 1.15 * l.fs), y1: Math.max(own.y1, l.y + 0.4 * l.fs) };
+        });
         for (let j = 0; j < labels.length; j++) {
   if (!ext[j]) {
     ext[j] = {
@@ -297,7 +311,7 @@ firstOptTop = ext[0].y0;
       const figures = [];
       const qInk = inkBBox(R, R.resid, qRegion);     // still used by the whole-question snapshot below
       // every picture in the question is cropped on its own and remembers its place between the text lines
-      for (const f of await cropQuestionFigures(R, qRegion, qLines)) {
+      for (const f of await cropQuestionFigures(R, qRegion, qLines, imagesBetween(pictures, qRegion.y0, qRegion.y1))) {
         f.index = images.length;
         images.push(f.image);
         figures.push(f);
@@ -315,7 +329,7 @@ firstOptTop = ext[0].y0;
         // formatted version (null when plain); the "1." label is dropped from its start just like from the text
         const html = linesToHtml(rowLines, -Infinity)?.replace(OPT_LABEL, '').trim() || null;
         const region = { x0: lab.x, x1: rightEdge, y0: y0 - 0.5, y1: y1 + 0.5 };
-        const ink = inkBBox(R, R.resid, region);
+        const ink = unionRect(inkBBox(R, R.resid, region), lab.picture);
         const image = ink ? await cropToBlob(R, ink, { pad: 2, clip: region, avoid: rowRuns.map((r) => box(r, 1.0, 0.3)) }) : null;
         const icon = colourCensus(R, { x0: lab.x - 24, x1: lab.x - 0.6, y0: lab.y - 12, y1: lab.y + 7 });
         const greenMark = rowRuns.some((r) => isGreen(r.color)) || (icon.green >= 50 && icon.green > icon.red);

@@ -18,6 +18,8 @@ const OVERLAY_FIELDS = [
   "options",
   "optionHtml",
   "optionImageSources",
+  "comprehension",
+  "comprehensionImages",
 ];
 
 export const hasTranslation = (q, lang = "gu") => Boolean(q?.translations?.[lang]);
