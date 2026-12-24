@@ -79,7 +79,7 @@ export function usePaperActions() {
 export function paperMenuItems(paper, actions, { onDeleted } = {}) {
   return [
     { label: "Edit details", icon: Pencil, onClick: () => actions.startEdit(paper) },
-    { label: "Tag subjects & topics", icon: Tags, onClick: () => actions.startTagging(paper) },
+    // { label: "Tag subjects & topics", icon: Tags, onClick: () => actions.startTagging(paper) },
     { label: "Export questions", icon: FileText, onClick: () => actions.startExport(paper.id) },
     { label: "Export backup", icon: Download, onClick: () => actions.exportPaper(paper) },
     {
@@ -187,7 +187,7 @@ export default function PapersPage({ onAdd, onAttempt, activeExam, onResume, onD
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {library.papers.length > 0 && (
             <button type="button" className="btn" onClick={() => actions.startExport()}>
-              <Download size={16} /> Export questions
+              <FileText size={16} /> Export questions
             </button>
           )}
           {library.papers.length > 0 && (

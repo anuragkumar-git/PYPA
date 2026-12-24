@@ -39,7 +39,7 @@ export default function ExportQuestionsDialog({ paperId = null, onClose }) {
 
   return (
     <Modal
-      size="md"
+      size="lg"
       title="Export questions"
       description="Choose papers and topics. Leave all topics unticked to export every question."
       onClose={onClose}
